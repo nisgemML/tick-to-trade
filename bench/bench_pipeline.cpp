@@ -43,6 +43,8 @@ int main(int argc, char** argv) {
     std::printf("=== hft-stack pipeline bench ===\n");
     std::printf("events            : %llu\n", (unsigned long long)r.events_accepted);
     std::printf("fills             : %llu\n", (unsigned long long)r.fills);
+    std::printf("engine matches    : %llu\n", (unsigned long long)r.engine_matches);
+    std::printf("reports dropped   : %llu\n", (unsigned long long)r.reports_dropped);
     std::printf("submit_only_us    : %lld\n", (long long)submit_us);
     std::printf("submit+drain_us   : %lld\n", (long long)total_us);
     std::printf("throughput_submit : %.2f msg/s\n",

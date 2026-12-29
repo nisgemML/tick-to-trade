@@ -107,6 +107,11 @@ public:
         return stat_matches_.load(std::memory_order_relaxed);
     }
 
+    // Execution reports lost because the outbound queue was full.
+    [[nodiscard]] uint64_t reports_dropped() const noexcept {
+        return stat_reports_dropped_.load(std::memory_order_relaxed);
+    }
+
     // Read-only access to a registered symbol's book — nullptr if the
     // symbol was never registered. Intended for monitoring/introspection
     // (e.g. a recovery/restart check that the reconstructed book matches
@@ -147,6 +152,7 @@ private:
 
     std::atomic<uint64_t> stat_messages_{0};
     std::atomic<uint64_t> stat_matches_{0};
+    std::atomic<uint64_t> stat_reports_dropped_{0};
 
     bool pinned_          = false;
     int  pin_cpu_id_      = -1;

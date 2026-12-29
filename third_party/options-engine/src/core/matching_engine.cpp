@@ -154,7 +154,8 @@ void MatchingEngine::on_execution(const ExecutionReport& rpt) noexcept {
     stat_matches_.fetch_add(1, std::memory_order_relaxed);
     // Best-effort enqueue: if the outbound queue is full, drop the report
     // and let the execution layer detect missing fills via sequence gaps.
-    static_cast<void>(outbound_.try_push(rpt));
+    if (!outbound_.try_push(rpt))
+        stat_reports_dropped_.fetch_add(1, std::memory_order_relaxed);
 }
 
 } // namespace engine

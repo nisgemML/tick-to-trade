@@ -30,6 +30,7 @@ struct PipelineResult {
     uint64_t queue_full_rejects{0};
     uint64_t engine_messages{0};
     uint64_t engine_matches{0};
+    uint64_t reports_dropped{0};
     uint64_t fill_qty_total{0};
     LatencyHistogram tick_to_trade;
 };
@@ -57,6 +58,7 @@ public:
         sink_.close();
         result_.engine_messages = engine_.messages_processed();
         result_.engine_matches  = engine_.matches_generated();
+        result_.reports_dropped = engine_.reports_dropped();
     }
 
     bool submit(const engine::MarketDataMsg& msg) {
