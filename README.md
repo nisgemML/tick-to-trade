@@ -2,19 +2,20 @@
 
 [![CI](https://github.com/nisgemML/tick-to-trade/actions/workflows/ci.yml/badge.svg)](https://github.com/nisgemML/tick-to-trade/actions/workflows/ci.yml)
 
-**Integrated low-latency trading stack.** Four independently-deep repos
-composed into one measurable, failure-aware pipeline, plus a real
-inventory-aware market maker consuming its own fills — not four repos
-just sitting next to each other in one folder.
+**Integrated low-latency trading stack.** A market-data feed handler, a
+matching engine and an async logger, each developed as its own repo,
+composed into one measurable, failure-aware pipeline. An inventory-aware
+market maker runs against the same engine in a separate demo.
 
 | Layer | Component | Location |
 |-------|-----------|----------|
 | Matching / LOB | SoA engine, differential testing vs. an independent reference model | `third_party/options-engine` |
-| Concurrency | Formally-proved MPSC queue + engine's own SPSC queues | `third_party/mpsc-queue` |
+| Concurrency | The engine's own lock-free SPSC queues, one producer and one consumer per link | `third_party/options-engine` |
+| Not wired in yet | MPSC queue with a written memory-ordering argument. Vendored, and built and tested in CI, but no pipeline code uses it: every link has a single producer today | `third_party/mpsc-queue` |
 | Logging | Blocking write() by default; real io_uring async logger via `-DHFT_WITH_IOURING=ON` (needs liburing) | `third_party/io-uring-queue` |
 | Market data | MoldUDP64/ITCH decode, gap detection (incl. heartbeat-revealed tail loss), session/end-of-session handling, and **UDP re-request recovery** (`feed/retransmit_client.hpp`, BUGS_FOUND.md #20); real UDP multicast receive (`SO_TIMESTAMPING`) verified end-to-end on a local group, not just synthetic replay — see `tools/run_live_pipeline.cpp` and BUGS_FOUND.md #13 | `third_party/udp-multicast-receiver` |
 | Real-data replay | NASDAQ TotalView-ITCH 5.0 files (`replay_itch50`): spec-accurate parser, independent reference book, checked against a third-party ITCH implementation — see BUGS_FOUND.md #15-17 | `include/hft/itch50.hpp`, `tools/replay_itch50.cpp` |
-| Strategy | Inventory-aware market maker: correct P&L, skew, position limits | `include/hft/market_maker.hpp` |
+| Strategy | Inventory-aware market maker: correct P&L, skew, position limits. Runs in `run_market_maker_demo`, not inside `Pipeline` | `include/hft/market_maker.hpp` |
 | Allocation | GapBuffer's real ~6MB backing store NUMA-node-bound and explicitly hugepage-backed via `-DHFT_WITH_NUMA=ON` (needs libnuma); independently verified against the kernel, not trusted from return codes — see BUGS_FOUND.md #14 | `include/hft/numa_support.hpp`, `third_party/cpp26-alloc` |
 | Integration | Feed boundary, pipeline, benches, failure tests | `include/hft`, `tests`, `bench`, `tools` |
 
@@ -25,18 +26,28 @@ flowchart LR
     subgraph Feed
         A[MoldUDP / ITCH bytes] -->|GapBuffer| B[ItchAdapter]
     end
-    B -->|MarketDataMsg| C[MatchingEngine]
-    C -->|ExecutionReport| D[Drain thread]
+    B -->|"MarketDataMsg (SPSC)"| C[MatchingEngine thread]
+    C -->|"ExecutionReport (SPSC)"| D[Drain thread]
     D --> E["LogSink<br/>FileLogSink (default) or IOURingLogSink (-DHFT_WITH_IOURING=ON)"]
-    D --> F[MarketMaker]
-    F -->|quote: new / cancel orders| C
+```
+
+`run_market_maker_demo` drives the same engine differently: one thread
+submits the synthetic flow, reads execution reports, and sends the market
+maker's quotes and cancels.
+
+```mermaid
+flowchart LR
+    F["Demo thread<br/>synthetic flow + MarketMaker"] -->|"orders and cancels (SPSC)"| C[MatchingEngine thread]
+    C -->|"ExecutionReport (SPSC)"| F
 ```
 
 Matching stays single-threaded (options-engine's own contract, preserved
 at the composition boundary — never violated to make the market maker
-faster). All disk I/O — logging and the market maker's own quote
-submissions — happens off the match thread, through the same
-lock-free SPSC queues options-engine already uses internally.
+faster). Logging happens off the match thread, on the drain thread.
+
+The engine's inbound queue is SPSC, so exactly one thread may submit.
+Running the feed and the market maker on separate threads would break that
+contract; it needs an MPSC queue or one SPSC queue per producer.
 
 ## Quick start
 
@@ -122,16 +133,12 @@ What that does **not** show: **every run has 0 fills**, because a replay rebuild
 | `itch50_replay_e2e` | Real NASDAQ file framing through the real pipeline and engine, 3 symbols x (from start / mid-day snapshot / reference only): engine book == independently derived book, 0 fills, capacity-overflow detection |
 | `check_macro_fails` (CI-only, not ctest) | Proves the test framework itself can't silently no-op under `-DNDEBUG` |
 
-## Eighteen real bugs found composing this stack
+## Twenty issues found composing this stack
 
-Not a hypothetical concern — found by actually building, running, and
-sanitizing this integration, most of them invisible until the pieces were
-wired together for real, one only visible on GitHub's own multi-core
-CI hardware (never on this project's own single-core dev sandbox), and
-one a repeat of an already-documented mistake in new code that hadn't
-been cross-checked against its own project's history. Full detail, root
-cause, and fix for each is in
-[`BUGS_FOUND.md`](BUGS_FOUND.md):
+Found by building, running and sanitizing the integration. Most were
+invisible until the pieces were wired together, and one appeared only on
+GitHub's multi-core CI hardware. Root cause and fix for each is in
+[`BUGS_FOUND.md`](BUGS_FOUND.md). The first eleven:
 
 1. Queue-full silently discarded unless explicitly counted
 2. Drain-after-`stop()` could lose the tail of execution reports on the wrong join order
@@ -144,15 +151,6 @@ cause, and fix for each is in
 9. `recv_by_order_`, an `unordered_map` raced across threads *and* leaked unboundedly — also TSan-confirmed
 10. `run_market_maker_demo` read live book state from the wrong thread — a real TSan-confirmed race in code that was, at the time, brand new
 11. The vendored `io-uring-queue`'s SQPOLL path lost 1,113 writes under real multi-core contention on GitHub's own CI runner — a weak retry-once-then-give-up path, invisible on a single-core dev sandbox, caught the first time this exact composition ran on real hardware
-
-## Interview narrative (60 seconds)
-
-1. Architecture — single-threaded match, SPSC in/out, drain thread logs, market maker quotes back in through the same submit path
-2. Depth — options-engine differential testing + mpsc formal proof + io_uring's own measured (not marketing) SQPOLL numbers
-3. Composition bugs — ten of them, see BUGS_FOUND.md, several only found by CI on real multi-core hardware
-4. Measurement — software pipeline throughput; isolated-core numbers explicitly marked as not available in a single-core sandbox, not faked
-5. Strategy — a real, tested MarketMaker: correct average-cost P&L, correct fill attribution, enforced position limits, honest about what it doesn't claim (see `docs/strategy-notes.md`)
-6. Limits — synthetic feed today; UDP/ITCH wire adapter boundary already exists at `include/hft/itch_adapter.hpp`
 
 ## Layout
 
@@ -174,7 +172,7 @@ tick-to-trade/
 │   ├── run_feed_pipeline.cpp
 │   └── run_market_maker_demo.cpp
 ├── bench/{bench_pipeline,bench_tick_to_trade}.cpp
-├── tests/                    # 6 ctest suites + 1 CI-only negative test
+├── tests/                    # 10 ctest suites + 1 CI-only negative test
 ├── docs/{design,strategy-notes}.md
 ├── BUGS_FOUND.md
 ├── BENCHMARK_RESULTS.md
