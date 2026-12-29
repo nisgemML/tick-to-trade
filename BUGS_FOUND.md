@@ -151,3 +151,15 @@ See:
 **Found on the way, by the first run of the new live test:** the dropped packet was sequence 1. The buffer synced to the first packet it *saw* and never asked for 1 — hence `expected_first_seq`. `bench_gapbuffer_numa` had the same latent issue: its first shuffled packet is a random sequence, so it had always delivered 2,084 fewer messages than it sent (the 817,116 in BENCHMARK_RESULTS.md; 819,200 now).
 
 **Still not done:** the order book does not yet react to `OnSessionChange` (a rollover should clear it — see `docs/loss-handling.md` §4), and a gap the server can no longer serve has no escalation beyond retrying.
+
+### 21. Fill reports were silently dropped under sustained load
+**Symptom:** with 1,000,000 synthetic events the engine made 768,825 matches but the drain thread received only about 300,000 reports. `MatchingEngine::on_execution` ignored the result of `try_push` when the 65,536-slot outbound queue was full. Nothing counted the loss, and the README claimed queue-full was "counted, not silently dropped".  
+**Why nothing caught it:** every test and the documented benchmark run (30,000 events) produced fewer reports than the queue holds.  
+**Fix:** the engine counts dropped reports (`reports_dropped()`), and `Pipeline` now makes it wait for space instead. The inbound queue then fills, so producers see back-pressure. Waiting is opt-in because it needs a separate thread that keeps reading: a caller that submits and polls on one thread could deadlock.  
+**Also changed:** `Pipeline::stop()` told the drain thread to exit before stopping the engine. With a waiting engine that order could hang, so the engine now stops first.  
+**Trade-off:** a slow log sink now slows matching. A lost fill means a wrong position, which is worse.  
+**Test:** `no_lost_fills`, which fails without the fix.
+
+### 22. `bench_pipeline` timed a 5ms sleep, a smaller repeat of #6
+**Symptom:** `wait_until_drained` slept 5ms before returning, inside the timed region, while the benchmark's own comment said it contained no fixed sleep. At 30,000 events that was a large share of the total.  
+**Fix:** removed. `stop()` already reads every remaining report. Throughput measured before #21 is not comparable either, because dropped reports were never logged.

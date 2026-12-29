@@ -30,6 +30,7 @@ struct PipelineResult {
     uint64_t queue_full_rejects{0};
     uint64_t engine_messages{0};
     uint64_t engine_matches{0};
+    uint64_t reports_dropped{0};
     uint64_t fill_qty_total{0};
     LatencyHistogram tick_to_trade;
 };
@@ -43,6 +44,9 @@ public:
         if (running_.load(std::memory_order_acquire)) return true;
         (void)engine_.register_symbol(cfg_.symbol);
         if (!sink_.open(cfg_.log_path.c_str())) return false;
+        // A lost fill means a wrong position, so slow down rather than drop.
+        // Safe here because drain_ keeps reading until engine_.stop() returns.
+        engine_.set_wait_when_outbound_full(true);
         engine_.start(cfg_.engine_cpu);
         running_.store(true, std::memory_order_release);
         drain_ = std::thread([this] { drain_loop(); });
@@ -51,12 +55,15 @@ public:
 
     void stop() {
         if (!running_.load(std::memory_order_acquire)) return;
-        running_.store(false, std::memory_order_release);
+        // Order matters: stop the engine while drain_ is still reading. If
+        // drain_ exited first, the engine could wait on a full queue forever.
         engine_.stop();
+        running_.store(false, std::memory_order_release);
         if (drain_.joinable()) drain_.join();
         sink_.close();
         result_.engine_messages = engine_.messages_processed();
         result_.engine_matches  = engine_.matches_generated();
+        result_.reports_dropped = engine_.reports_dropped();
     }
 
     bool submit(const engine::MarketDataMsg& msg) {
@@ -101,11 +108,8 @@ public:
         using clock = std::chrono::steady_clock;
         const auto deadline = clock::now() + std::chrono::milliseconds(timeout_ms);
         while (clock::now() < deadline) {
-            if (engine_.messages_processed() >= expected_msgs) {
-                // brief settle for outbound drain
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                return;
-            }
+            // No settle sleep: stop() reads every remaining report.
+            if (engine_.messages_processed() >= expected_msgs) return;
             std::this_thread::yield();
         }
     }
