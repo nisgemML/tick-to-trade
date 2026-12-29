@@ -111,6 +111,8 @@ jobs:
           ./build-tsan/bench_tick_to_trade 8000 burst
           ./build-tsan/run_market_maker_demo 10000
           ./build-tsan/run_market_maker_demo 15000 300
+          ./build-tsan/run_strategy_pipeline 30000 lanes
+          ./build-tsan/run_strategy_pipeline 30000 mpsc
 
   integration-numa:
     runs-on: ubuntu-latest

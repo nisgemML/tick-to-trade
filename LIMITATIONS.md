@@ -30,3 +30,11 @@
 - `bench/bench_gapbuffer_numa.cpp` measures whether hugepage backing actually changes
   anything under realistic gap-recovery load (see BENCHMARK_RESULTS.md) — this sandbox's
   honest result is reported there, not assumed from the standalone cpp26-alloc number
+
+## Two-sender pipeline
+
+- Synthetic feed only; not yet connected to the multicast or ITCH replay path.
+- Fills are logged on the strategy thread, so slow logging delays quoting.
+- Results vary from run to run, because matching order between the two senders depends on timing.
+- The maker is out of the market for one round trip each time it requotes.
+- It requotes after any fill it sees, not on a price or queue-position signal.
