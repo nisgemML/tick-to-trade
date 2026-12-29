@@ -154,6 +154,8 @@ What that does **not** show: **every run has 0 fills**, because a replay rebuild
 | `conservation` | Same stream twice -> identical fill counts/qty |
 | `no_lost_fills` | 500,000 events, enough to overflow the outbound queue: every match reaches the drain thread, including when `stop()` runs with a backlog (BUGS_FOUND.md #21) |
 | `ingress` | Both ingress designs, 2 and 4 senders, capacities down to 8: exactly-once delivery, per-sender order, bounded backlog |
+| `itch50_match_replay` | Executions replayed as incoming orders: the engine must trade the same resting orders as an independent model of an exchange, and must be reported as disagreeing with one that has no time priority |
+| `itch50_strategy_smoke` | The market maker quoting into a replayed ITCH book: no fill lost, position limit held |
 | `strategy_pipeline` | Feed and maker on separate threads: no fill lost, position limit never exceeded, and the maker's position equals one derived independently from the engine's book. Includes an ingress that delays cancels on purpose, and a stalled log that must not stop quoting |
 | `feed_adapter` | ITCH A/X/E/U/D -> MarketDataMsg via the real GapBuffer: partial cancel and execution become remaining-size modifies, replace becomes cancel + new with inherited side, unknown refs are counted (BUGS_FOUND.md #16) |
 | `gap_injection` | A real sequence gap is detected, held, and correctly reordered on fill |
@@ -163,6 +165,22 @@ What that does **not** show: **every run has 0 fills**, because a replay rebuild
 | `itch50_oracle` | `itch50.hpp` vs an independent third-party ITCH 5.0 implementation: 1,214 messages, 10,327 field checks incl. boundary values; also requires the vendored feed parser to agree with it (BUGS_FOUND.md #15, fixed upstream) |
 | `itch50_replay_e2e` | Real NASDAQ file framing through the real pipeline and engine, 3 symbols x (from start / mid-day snapshot / reference only): engine book == independently derived book, 0 fills, capacity-overflow detection |
 | `check_macro_fails` (CI-only, not ctest) | Proves the test framework itself can't silently no-op under `-DNDEBUG` |
+
+## Testing matching against NASDAQ
+
+`replay_itch50` checks the book: executions are applied as size reductions, so
+the engine never matches anything. `replay_itch50_match` checks matching. Each
+execution is sent as an incoming order, and the engine has to pick the same
+resting order, at the same price and quantity, that NASDAQ reported:
+
+```bash
+gzip -dc 01302020.NASDAQ_ITCH50.gz |
+    ./build/replay_itch50_match - AAPL --start-ns 34230000000000 --stop-ns 57540000000000
+```
+
+`replay_itch50_strategy` takes the same arguments and runs the market maker
+against that book from its own thread. It is not a backtest: history does not
+react to the maker's quotes, so it prints no P&L.
 
 ## Twenty-four issues found composing this stack
 
@@ -196,6 +214,7 @@ tick-to-trade/
 │   ├── feed.hpp              # synthetic + pcap-style deterministic streams
 │   ├── itch_adapter.hpp      # MoldUDP/ITCH bytes -> MarketDataMsg, via GapBuffer
 │   ├── log_sink.hpp          # off-hot-path file logging
+│   ├── itch50_match_replay.hpp # replays real executions to test matching
 │   ├── ingress.hpp           # two senders into one engine: lanes or MPSC
 │   ├── strategy_pipeline.hpp # feed + market maker on separate threads
 │   ├── market_maker.hpp      # inventory-aware quoting, P&L, position limits
@@ -205,7 +224,7 @@ tick-to-trade/
 │   ├── run_feed_pipeline.cpp
 │   └── run_market_maker_demo.cpp
 ├── bench/{bench_pipeline,bench_tick_to_trade}.cpp
-├── tests/                    # 13 ctest suites + 1 CI-only negative test
+├── tests/                    # 15 ctest suites + 1 CI-only negative test
 ├── docs/{design,strategy-notes}.md
 ├── BUGS_FOUND.md
 ├── BENCHMARK_RESULTS.md

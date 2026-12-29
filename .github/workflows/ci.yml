@@ -113,6 +113,7 @@ jobs:
           ./build-tsan/run_market_maker_demo 15000 300
           ./build-tsan/run_strategy_pipeline 30000 lanes
           ./build-tsan/run_strategy_pipeline 30000 mpsc
+          ./build-tsan/replay_itch50_strategy tests/data/synth_day.itch SYNA
 
   integration-numa:
     runs-on: ubuntu-latest

@@ -33,9 +33,15 @@
 
 ## Two-sender pipeline
 
-- Synthetic feed only; not yet connected to the multicast or ITCH replay path.
+- `replay_itch50_strategy` runs it on a real ITCH book, but as fast as possible and without market impact: history does not react to the maker, and a trade the maker takes also happens to the historical order. It exercises the mechanics; it is not a backtest. The live multicast path is still separate.
 - Fills are logged from a separate thread through a 65,536-entry queue. If the log falls further behind than that, quoting waits for it (`log_waits`).
 - Results vary from run to run, because matching order between the two senders depends on timing.
 - The maker is out of the market for one round trip each time it requotes.
 - It requotes after any fill it sees, not on a price or queue-position signal.
 - Expects at least one core each for the feed, engine and strategy threads. The engine spins when idle, so on one core it still gives correct results but runs very slowly.
+
+## Matching replay (`replay_itch50_match`)
+
+- `C` executions (at a price other than the displayed one, such as in a cross) are counted but not checked.
+- It checks which resting order trades, not order types, auctions or hidden liquidity. ITCH does not show the incoming order, so its price is taken from the execution.
+- The bundled test files are synthetic and execute orders at random, so agreement on them is close to zero by construction. Only a real NASDAQ file gives a meaningful percentage.

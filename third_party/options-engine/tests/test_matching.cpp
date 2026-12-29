@@ -4,6 +4,7 @@
 // Validates both correctness and that the SPSC queues wire up properly.
 
 #include "core/matching_engine.hpp"
+#include <atomic>
 #include <cstdio>
 #include <thread>
 #include <chrono>
@@ -177,6 +178,157 @@ static void test_market_order_e2e() {
     eng.stop();
 }
 
+// Rest one large sell, then send `n` one-lot buys: n matches, n reports.
+static void submit_matches(MatchingEngine& eng, int n) {
+    while (!eng.submit(make_msg(MarketDataMsg::Type::NewOrder, 1, 0,
+                                Side::Sell, to_price(100.0), Qty(n)))) {
+        std::this_thread::yield();
+    }
+    for (int i = 0; i < n; ++i) {
+        while (!eng.submit(make_msg(MarketDataMsg::Type::NewOrder, OrderId(i + 2), 0,
+                                    Side::Buy, to_price(100.0), 1))) {
+            std::this_thread::yield();
+        }
+    }
+}
+
+// Default policy: nobody reads, so the outbound queue overflows. Every report
+// must be either delivered or counted as dropped.
+static void test_full_outbound_queue_counts_drops() {
+    constexpr int kMatches = 100'000;   // more than the 65,536-slot queue holds
+    MatchingEngine eng;
+    eng.register_symbol(0);
+    eng.start(-1);
+    submit_matches(eng, kMatches);
+    eng.stop();
+
+    uint64_t received = 0;
+    ExecutionReport rpt;
+    while (eng.poll_report(rpt)) ++received;
+    CHECK(eng.matches_generated() == kMatches, "All orders matched");
+    CHECK(eng.reports_dropped() > 0,           "Overflow is counted");
+    CHECK(received + eng.reports_dropped() == kMatches, "Received + dropped == matches");
+}
+
+// Opt-in policy: with a separate reader, the engine waits and loses nothing.
+static void test_wait_when_outbound_full_loses_nothing() {
+    constexpr int kMatches = 200'000;
+    MatchingEngine eng;
+    eng.register_symbol(0);
+    eng.set_wait_when_outbound_full(true);
+    eng.start(-1);
+
+    std::atomic<bool> stopped{false};
+    uint64_t received = 0;
+    std::thread reader([&] {
+        std::this_thread::sleep_for(50ms);   // start late so the queue fills
+        ExecutionReport rpt;
+        for (;;) {
+            const bool last_pass = stopped.load(std::memory_order_acquire);
+            while (eng.poll_report(rpt)) ++received;
+            if (last_pass) break;
+            std::this_thread::yield();
+        }
+    });
+    submit_matches(eng, kMatches);
+    eng.stop();                              // reader is still running here
+    stopped.store(true, std::memory_order_release);
+    reader.join();
+
+    CHECK(eng.reports_dropped() == 0, "Nothing dropped");
+    CHECK(received == kMatches,       "Every report received");
+}
+
+static MarketDataMsg cancel_msg(OrderId id) {
+    MarketDataMsg m{};
+    m.msg_type = MarketDataMsg::Type::CancelOrder;
+    m.order_id = id;
+    return m;
+}
+
+// Every refusal must come back to the sender, with the right reason.
+static void test_rejects_are_reported() {
+    using T = MarketDataMsg::Type;
+    MatchingEngine eng;
+    eng.register_symbol(0);
+    eng.set_report_rejects(true);
+    eng.start(-1);
+    auto send = [&](const MarketDataMsg& m) {
+        while (!eng.submit(m)) std::this_thread::yield();
+    };
+    auto expect = [&](OrderId id, RejectReason why, Qty leaves, const char* what) {
+        ExecutionReport r{};
+        CHECK(wait_for_report(eng, r), what);
+        CHECK(r.exec_type == ExecType::Rejected && r.reject_reason == why, what);
+        CHECK(r.order_id == id && r.exec_qty == 0 && r.leaves_qty == leaves, what);
+    };
+
+    send(make_msg(T::NewOrder, 1, 0, Side::Sell, to_price(100.0), 50));
+    send(make_msg(T::NewOrder, 1, 0, Side::Sell, to_price(101.0), 5));
+    expect(1, RejectReason::DuplicateOrderId, 5, "duplicate live id");
+
+    send(make_msg(T::NewOrder, 2, 0, Side::Buy, to_price(100.0), 80, OrderType::FOK));
+    expect(2, RejectReason::InsufficientLiquidity, 80, "FOK for 80 against 50");
+
+    send(cancel_msg(999));
+    expect(999, RejectReason::UnknownOrder, 0, "cancel of an unknown id");
+
+    send(make_msg(T::ModifyOrder, 998, 0, Side::Buy, 0, 10));
+    expect(998, RejectReason::UnknownOrder, 0, "modify of an unknown id");
+
+    send(make_msg(T::NewOrder, 3, 7, Side::Buy, to_price(100.0), 10));
+    expect(3, RejectReason::UnknownSymbol, 10, "unregistered symbol");
+
+    // Cancelling an order that has already filled is the everyday case.
+    send(make_msg(T::NewOrder, 4, 0, Side::Buy, to_price(100.0), 50));
+    ExecutionReport fill{};
+    CHECK(wait_for_report(eng, fill) && fill.exec_type == ExecType::Fill &&
+          fill.reject_reason == RejectReason::None, "fills carry no reject reason");
+    send(cancel_msg(1));
+    expect(1, RejectReason::UnknownOrder, 0, "cancel after the order filled");
+
+    CHECK(eng.rejects_generated() == 6 && eng.matches_generated() == 1,
+          "rejects and matches are counted separately");
+    eng.stop();
+}
+
+// A limit order can trade first and only then find the book full. The sender
+// must see the fill, and then a reject for exactly the unfilled remainder.
+static void test_partial_fill_then_book_full() {
+    using T = MarketDataMsg::Type;
+    MatchingEngine eng;
+    eng.register_symbol(0);
+    eng.set_report_rejects(true);
+    eng.start(-1);
+    auto send = [&](const MarketDataMsg& m) {
+        while (!eng.submit(m)) std::this_thread::yield();
+    };
+    OrderId id = 1;
+    for (std::size_t i = 0; i < OrderBook::kMaxLevels; ++i)   // fill every bid level
+        send(make_msg(T::NewOrder, id++, 0, Side::Buy, to_price(50.0) + Price(i), 1));
+    send(make_msg(T::NewOrder, id++, 0, Side::Sell, to_price(90.0), 30));
+    send(make_msg(T::NewOrder, id,   0, Side::Buy,  to_price(95.0), 100));
+
+    ExecutionReport r{};
+    CHECK(wait_for_report(eng, r) && r.order_id == id && r.exec_qty == 30, "trades 30 first");
+    CHECK(wait_for_report(eng, r) && r.order_id == id && r.exec_type == ExecType::Rejected &&
+          r.reject_reason == RejectReason::BookFull && r.leaves_qty == 70,
+          "then a reject for the remaining 70");
+    eng.stop();
+}
+
+// Existing consumers count reports as fills, so the default must not change.
+static void test_rejects_are_silent_by_default() {
+    MatchingEngine eng;
+    eng.register_symbol(0);
+    eng.start(-1);
+    while (!eng.submit(cancel_msg(999))) std::this_thread::yield();
+    eng.stop();
+    ExecutionReport r{};
+    CHECK(!eng.poll_report(r), "no report unless asked for");
+    CHECK(eng.rejects_generated() == 1, "but it is still counted");
+}
+
 int main() {
     printf("=== Matching Engine Integration Tests ===\n\n");
 
@@ -185,6 +337,11 @@ int main() {
     test_multi_symbol_isolation();
     test_market_order_e2e();
     test_throughput_smoke();
+    test_full_outbound_queue_counts_drops();
+    test_wait_when_outbound_full_loses_nothing();
+    test_rejects_are_reported();
+    test_partial_fill_then_book_full();
+    test_rejects_are_silent_by_default();
 
     printf("\nResults: %d passed, %d failed\n", passed, failed);
     return failed > 0 ? 1 : 0;
