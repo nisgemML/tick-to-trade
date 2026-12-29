@@ -83,7 +83,7 @@ or measurement honesty — and whether you can put something *quantitative*
 on top of solid infrastructure, not just more plumbing.
 
 1. Real matching engine (not a toy book)
-2. Explicit queue-full failure mode, counted, not silently dropped
+2. Explicit queue-full behaviour: inbound rejects and counts; outbound makes the engine wait, so no fill report is lost
 3. Deterministic stream -> conservation across two runs
 4. Drain/log off the match thread (hot-path invariant preserved)
 5. Honest benchmark policy (software path != wire time — stated plainly, not glossed over)
@@ -124,6 +124,7 @@ What that does **not** show: **every run has 0 fills**, because a replay rebuild
 | `pipeline_smoke` | End-to-end events -> fills |
 | `backpressure` | Inbound SPSC rejects when full, and it's counted |
 | `conservation` | Same stream twice -> identical fill counts/qty |
+| `no_lost_fills` | 500,000 events, enough to overflow the outbound queue: every match reaches the drain thread, including when `stop()` runs with a backlog (BUGS_FOUND.md #21) |
 | `feed_adapter` | ITCH A/X/E/U/D -> MarketDataMsg via the real GapBuffer: partial cancel and execution become remaining-size modifies, replace becomes cancel + new with inherited side, unknown refs are counted (BUGS_FOUND.md #16) |
 | `gap_injection` | A real sequence gap is detected, held, and correctly reordered on fill |
 | `market_maker` | Exact round-trip P&L, correct fill-side attribution (aggressor *and* passive), skew direction, position-limit enforcement |
@@ -133,7 +134,7 @@ What that does **not** show: **every run has 0 fills**, because a replay rebuild
 | `itch50_replay_e2e` | Real NASDAQ file framing through the real pipeline and engine, 3 symbols x (from start / mid-day snapshot / reference only): engine book == independently derived book, 0 fills, capacity-overflow detection |
 | `check_macro_fails` (CI-only, not ctest) | Proves the test framework itself can't silently no-op under `-DNDEBUG` |
 
-## Twenty issues found composing this stack
+## Twenty-two issues found composing this stack
 
 Found by building, running and sanitizing the integration. Most were
 invisible until the pieces were wired together, and one appeared only on
@@ -172,7 +173,7 @@ tick-to-trade/
 │   ├── run_feed_pipeline.cpp
 │   └── run_market_maker_demo.cpp
 ├── bench/{bench_pipeline,bench_tick_to_trade}.cpp
-├── tests/                    # 10 ctest suites + 1 CI-only negative test
+├── tests/                    # 11 ctest suites + 1 CI-only negative test
 ├── docs/{design,strategy-notes}.md
 ├── BUGS_FOUND.md
 ├── BENCHMARK_RESULTS.md

@@ -17,19 +17,24 @@ Build: Release, g++ 13
 Date: 2026-09-08
 ```
 
-## Pipeline (`bench_pipeline 30000`)
+## Pipeline (`bench_pipeline 1000000`)
+
+Core Ultra 7 155H laptop, WSL2, unpinned, g++ 15.2, Release, 2026-12-29.
+Five runs:
 
 | Metric | Value |
 |--------|-------|
-| events | 30000 |
-| fills | 23938 |
-| submit_only_us | ~314 µs |
-| submit+drain_us | ~1.0 s (poll until drained) |
-| throughput_submit | ~95M msg/s (queue push rate) |
-| throughput_e2e | ~29k msg/s |
-| queue_full | 0 |
+| events | 1,000,000 |
+| engine matches | 768,825 |
+| fills received | 768,825 |
+| reports dropped | 0 |
+| throughput_e2e | 3.18M msg/s median (3.15M to 3.53M) |
 
-Earlier builds timed a fixed 200ms sleep inside the measured region and under-reported throughput. That is fixed: submit and drain are timed separately.
+Synthetic flow, software path only, including writing the fill log.
+
+This replaces an earlier ~29k msg/s figure from a shared container. Runs
+before BUGS_FOUND.md #21 and #22 are not comparable: the timed region
+included a 5ms sleep, and large runs silently dropped fill reports.
 
 ## Correctness (Release, CHECK not assert)
 
