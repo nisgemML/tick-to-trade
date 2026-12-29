@@ -143,6 +143,17 @@ target_compile_definitions(test_itch50_oracle PRIVATE
     ITCH50_ORACLE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/itch50_oracle.txt")
 add_test(NAME itch50_oracle COMMAND test_itch50_oracle)
 
+add_executable(replay_itch50_match tools/replay_itch50_match.cpp)
+target_link_libraries(replay_itch50_match PRIVATE hft_iface)
+add_executable(replay_itch50_strategy tools/replay_itch50_strategy.cpp)
+target_link_libraries(replay_itch50_strategy PRIVATE hft_iface)
+add_test(NAME itch50_strategy_smoke COMMAND replay_itch50_strategy
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/synth_day.itch SYNA)
+set_tests_properties(itch50_strategy_smoke PROPERTIES TIMEOUT 60)
+add_executable(test_itch50_match_replay tests/test_itch50_match_replay.cpp)
+target_link_libraries(test_itch50_match_replay PRIVATE hft_iface)
+add_test(NAME itch50_match_replay COMMAND test_itch50_match_replay)
+
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
     add_test(NAME itch50_replay_e2e COMMAND ${Python3_EXECUTABLE}
