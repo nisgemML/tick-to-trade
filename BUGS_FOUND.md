@@ -163,3 +163,17 @@ See:
 ### 22. `bench_pipeline` timed a 5ms sleep, a smaller repeat of #6
 **Symptom:** `wait_until_drained` slept 5ms before returning, inside the timed region, while the benchmark's own comment said it contained no fixed sleep. At 30,000 events that was a large share of the total.  
 **Fix:** removed. `stop()` already reads every remaining report. Throughput measured before #21 is not comparable either, because dropped reports were never logged.
+
+### 23. The market maker forgot its own order after the first partial fill
+**Symptom:** a resting bid for 100, filled by ten sells of 10, left the maker with a position of 10 instead of 100. `on_fill` stopped tracking an order when `rpt.leaves_qty == 0`, but that field is what the *aggressor* has left. For a resting order hit by a smaller one it is 0 on the first fill, so every later fill was treated as someone else's.  
+**Effect:** wrong position and P&L, and a position limit checked against the wrong number. The 20,000-event demo reported 2,098 maker fills; with the fix it reports 4,890.  
+**Why nothing caught it:** every test filled a resting order with a single report. The class comment warned about exactly this kind of confusion for `rpt.side`, but not for `leaves_qty`.  
+**Fix:** the maker records each order's size and counts down its own remaining quantity.  
+**Test:** `market_maker` case 7, and `strategy_pipeline`, which compares the maker's position with one derived from the engine's book.
+
+### 24. Logging on the strategy thread stopped the market maker from quoting
+**Symptom:** CI's io_uring job failed `strategy_pipeline` with "the maker actually traded". Across 60,000 feed events the maker sent between 0 and 4 quotes. Positions and fills were still correct.  
+**Root cause:** the strategy thread logged each fill before moving on. With a slower log sink it was always working through old fills, so it almost never got to quote.  
+**Why nothing caught it earlier:** with the default sink on a developer machine, logging was fast enough to hide it. It took a different sink on CI's hardware.  
+**Fix:** a log thread fed by its own SPSC queue. `start()` also now returns only once the first quotes are in the market, so a short feed cannot finish before the maker begins.  
+**Test:** `strategy_pipeline` runs with a log sink that is completely stalled and requires the maker to keep reacting to fills.

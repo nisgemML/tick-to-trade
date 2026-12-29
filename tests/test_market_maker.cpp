@@ -28,14 +28,14 @@ int main() {
     // ── 1. Exact round-trip P&L, aggressor side ─────────────────────────
     {
         hft::MarketMaker mm(1, {}, 42);
-        mm.register_order(100, Side::Buy);
+        mm.register_order(100, Side::Buy, 100);
         // We are the aggressor (order_id == our order): buy 100 @ $10.00
         bool ok1 = mm.on_fill(make_report(100, /*contra*/ 900, engine::to_price(10.00), 100, 0, Side::Buy));
         CHECK(ok1, "buy fill attributed to our order");
         CHECK(mm.stats().position == 100, "position is +100 after buying 100");
         CHECK(mm.stats().avg_cost_fp == engine::to_price(10.00), "avg cost is 10.00 after a single buy");
 
-        mm.register_order(101, Side::Sell);
+        mm.register_order(101, Side::Sell, 100);
         bool ok2 = mm.on_fill(make_report(101, /*contra*/ 901, engine::to_price(10.50), 100, 0, Side::Sell));
         CHECK(ok2, "sell fill attributed to our order");
         CHECK(mm.stats().position == 0, "flat after selling exactly what we bought");
@@ -50,7 +50,7 @@ int main() {
     // (the AGGRESSOR's side) would silently record the fill backwards.
     {
         hft::MarketMaker mm(1, {}, 42);
-        mm.register_order(500, Side::Sell);  // we rested a sell
+        mm.register_order(500, Side::Sell, 50);  // we rested a sell
         // Someone else aggressively BUYS into our resting sell. rpt.side
         // is Buy (the aggressor's side) — but WE sold.
         bool ok = mm.on_fill(make_report(/*order_id=aggressor*/ 777, /*contra=*/ 500,
@@ -82,7 +82,7 @@ int main() {
         const engine::Price flat_mid_of_quote = (flat_quote.bid + flat_quote.ask) / 2;
         CHECK(flat_mid_of_quote == mid, "at zero inventory, the quote is symmetric around mid");
 
-        mm.register_order(1, Side::Buy);
+        mm.register_order(1, Side::Buy, 300);
         mm.on_fill(make_report(1, 2, mid, 300, 0, Side::Buy));  // now long 300
         auto long_quote = mm.compute_quote(mid);
         const engine::Price long_mid_of_quote = (long_quote.bid + long_quote.ask) / 2;
@@ -90,7 +90,7 @@ int main() {
               "long position skews the reservation price BELOW mid — more eager to sell");
 
         hft::MarketMaker mm2(1, cfg, 42);
-        mm2.register_order(1, Side::Sell);
+        mm2.register_order(1, Side::Sell, 300);
         mm2.on_fill(make_report(1, 2, mid, 300, 0, Side::Sell));  // now short 300
         auto short_quote = mm2.compute_quote(mid);
         const engine::Price short_mid_of_quote = (short_quote.bid + short_quote.ask) / 2;
@@ -108,7 +108,7 @@ int main() {
 
         // Push position to +150 (still room for one more 100-lot buy? No —
         // 150 + 100 = 250 > 200, so bid should already be suppressed).
-        mm.register_order(1, Side::Buy);
+        mm.register_order(1, Side::Buy, 150);
         mm.on_fill(make_report(1, 2, mid, 150, 0, Side::Buy));
         CHECK(mm.stats().position == 150, "position is 150 after this fill");
 
@@ -122,11 +122,11 @@ int main() {
     // ── 6. Position flip through zero: correct P&L and new avg cost ─────
     {
         hft::MarketMaker mm(1, {}, 42);
-        mm.register_order(1, Side::Buy);
+        mm.register_order(1, Side::Buy, 100);
         mm.on_fill(make_report(1, 2, engine::to_price(10.00), 100, 0, Side::Buy));  // long 100 @ 10.00
         CHECK(mm.stats().position == 100, "long 100");
 
-        mm.register_order(3, Side::Sell);
+        mm.register_order(3, Side::Sell, 150);
         // Sell 150 — closes the long 100 (realizing P&L) and opens a new
         // short 50 at this fill's price.
         mm.on_fill(make_report(3, 4, engine::to_price(11.00), 150, 0, Side::Sell));
@@ -136,6 +136,19 @@ int main() {
         const int64_t expected = int64_t(100) * (engine::to_price(11.00) - engine::to_price(10.00));
         CHECK(mm.stats().realized_pnl_fp == expected,
               "P&L realized only on the 100 that closed the long, at the correct prices");
+    }
+
+    // ── 7. A resting order filled in pieces stays ours until it is done ──
+    // Every report below has leaves_qty == 0, because each small aggressor is
+    // finished. Our own order is not.
+    {
+        hft::MarketMaker mm(1, {}, 42);
+        mm.register_order(1, Side::Buy, 100);
+        for (engine::OrderId seller = 10; seller < 20; ++seller)
+            mm.on_fill(make_report(seller, 1, engine::to_price(10.00), 10, 0, Side::Sell));
+        CHECK(mm.stats().position == 100, "ten fills of 10 on our resting bid make 100");
+        CHECK(!mm.on_fill(make_report(99, 1, engine::to_price(10.00), 10, 0, Side::Sell)),
+              "a finished order is no longer tracked");
     }
 
     printf("=== hft::MarketMaker tests ===\n");

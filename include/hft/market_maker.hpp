@@ -111,9 +111,14 @@ public:
     // (as either order_id or contra_order_id) can be attributed to the
     // side WE actually traded — see this file's header comment for why
     // that must not be read from ExecutionReport::side directly.
-    void register_order(engine::OrderId id, engine::Side side) {
-        open_orders_[id] = side;
+    // `qty` is the size we sent; it tells us when the order is finished.
+    void register_order(engine::OrderId id, engine::Side side, engine::Qty qty) {
+        open_orders_[id] = {side, qty};
     }
+
+    // Forget an order that can no longer fill. Only safe once its cancel has
+    // been processed and every earlier report has been read.
+    void forget_order(engine::OrderId id) { open_orders_.erase(id); }
 
     // Feed a real ExecutionReport. Returns true if it was attributed to
     // one of our own tracked orders (false means it belongs to some
@@ -127,9 +132,13 @@ public:
         }
         if (it == open_orders_.end()) return false;
 
-        apply_fill(it->second, rpt.exec_price, rpt.exec_qty);
+        apply_fill(it->second.side, rpt.exec_price, rpt.exec_qty);
         ++stats_.fills;
-        if (rpt.leaves_qty == 0) open_orders_.erase(matched_id);
+        // rpt.leaves_qty is what the AGGRESSOR has left. When our order was
+        // the resting one it says nothing about our order, so count our own
+        // remaining quantity instead (BUGS_FOUND.md #23).
+        it->second.remaining -= std::min(it->second.remaining, rpt.exec_qty);
+        if (it->second.remaining == 0) open_orders_.erase(matched_id);
         return true;
     }
 
@@ -193,7 +202,11 @@ private:
     MarketMakerConfig  cfg_;
     uint32_t           account_id_;
     MarketMakerStats   stats_{};
-    std::unordered_map<engine::OrderId, engine::Side> open_orders_;
+    struct OpenOrder {
+        engine::Side side{};
+        engine::Qty  remaining{};
+    };
+    std::unordered_map<engine::OrderId, OpenOrder> open_orders_;
 };
 
 } // namespace hft

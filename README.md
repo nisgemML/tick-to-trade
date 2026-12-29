@@ -4,18 +4,18 @@
 
 **Integrated low-latency trading stack.** A market-data feed handler, a
 matching engine and an async logger, each developed as its own repo,
-composed into one measurable, failure-aware pipeline. An inventory-aware
-market maker runs against the same engine in a separate demo.
+composed into one measurable, failure-aware pipeline. A second pipeline runs
+the feed and an inventory-aware market maker on separate threads, both sending
+to one engine.
 
 | Layer | Component | Location |
 |-------|-----------|----------|
 | Matching / LOB | SoA engine, differential testing vs. an independent reference model | `third_party/options-engine` |
-| Concurrency | The engine's own lock-free SPSC queues, one producer and one consumer per link | `third_party/options-engine` |
-| Not wired in yet | MPSC queue with a written memory-ordering argument. Vendored, and built and tested in CI, but no pipeline code uses it: every link has a single producer today | `third_party/mpsc-queue` |
+| Concurrency | Lock-free SPSC queues between threads. For two senders into one engine: one queue per sender (default), or a shared MPSC queue as the measured alternative | `include/hft/ingress.hpp`, `third_party/mpsc-queue` |
 | Logging | Blocking write() by default; real io_uring async logger via `-DHFT_WITH_IOURING=ON` (needs liburing) | `third_party/io-uring-queue` |
 | Market data | MoldUDP64/ITCH decode, gap detection (incl. heartbeat-revealed tail loss), session/end-of-session handling, and **UDP re-request recovery** (`feed/retransmit_client.hpp`, BUGS_FOUND.md #20); real UDP multicast receive (`SO_TIMESTAMPING`) verified end-to-end on a local group, not just synthetic replay — see `tools/run_live_pipeline.cpp` and BUGS_FOUND.md #13 | `third_party/udp-multicast-receiver` |
 | Real-data replay | NASDAQ TotalView-ITCH 5.0 files (`replay_itch50`): spec-accurate parser, independent reference book, checked against a third-party ITCH implementation — see BUGS_FOUND.md #15-17 | `include/hft/itch50.hpp`, `tools/replay_itch50.cpp` |
-| Strategy | Inventory-aware market maker: correct P&L, skew, position limits. Runs in `run_market_maker_demo`, not inside `Pipeline` | `include/hft/market_maker.hpp` |
+| Strategy | Inventory-aware market maker: correct P&L, skew, position limits. Runs live in `StrategyPipeline`, and single-threaded in `run_market_maker_demo` | `include/hft/market_maker.hpp` |
 | Allocation | GapBuffer's real ~6MB backing store NUMA-node-bound and explicitly hugepage-backed via `-DHFT_WITH_NUMA=ON` (needs libnuma); independently verified against the kernel, not trusted from return codes — see BUGS_FOUND.md #14 | `include/hft/numa_support.hpp`, `third_party/cpp26-alloc` |
 | Integration | Feed boundary, pipeline, benches, failure tests | `include/hft`, `tests`, `bench`, `tools` |
 
@@ -45,9 +45,35 @@ Matching stays single-threaded (options-engine's own contract, preserved
 at the composition boundary — never violated to make the market maker
 faster). Logging happens off the match thread, on the drain thread.
 
-The engine's inbound queue is SPSC, so exactly one thread may submit.
-Running the feed and the market maker on separate threads would break that
-contract; it needs an MPSC queue or one SPSC queue per producer.
+### Two senders, one engine (`StrategyPipeline`)
+
+```mermaid
+flowchart LR
+    F[Feed thread] --> I["Ingress<br/>one lane per sender"]
+    I --> C[MatchingEngine thread]
+    C -->|"ExecutionReport (SPSC)"| S["Strategy thread<br/>position, quotes"]
+    S -->|"quotes and cancels"| I
+    S -->|"LogEntry (SPSC)"| L[Log thread]
+```
+
+The engine's own inbound queue allows one producer, so two senders need
+something in front of it. `include/hft/ingress.hpp` has two answers behind the
+same interface:
+
+- **Lanes (default):** one SPSC queue per sender, polled in turn. A cancel
+  waits for at most one feed message, however long the feed's backlog is.
+- **MPSC:** one shared queue. Simpler for many senders, but a cancel waits
+  behind everything the feed has already queued.
+
+With two senders of very different urgency, lanes fit better; see
+`bench_ingress` in [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md).
+
+Three rules keep the loop correct, all explained in
+`include/hft/strategy_pipeline.hpp`: the strategy thread never blocks on
+sending (it would deadlock with an engine waiting to report fills), logging has
+its own thread so a slow disk cannot stop quoting, and the strategy thread
+quotes only after its cancels are processed and every earlier fill is read, so
+the position limit is a hard limit.
 
 ## Quick start
 
@@ -60,6 +86,8 @@ ctest --test-dir build --output-on-failure
 ./build/bench_pipeline 100000
 ./build/run_feed_pipeline 10000        # MoldUDP synthetic -> GapBuffer -> match
 ./build/run_market_maker_demo 20000    # feed -> match -> inventory-aware quoting
+./build/run_strategy_pipeline 60000 lanes   # feed and market maker on separate threads (or: mpsc)
+./build/bench_ingress                  # compares the two ingress designs
 
 # Real UDP multicast, not a function call -- two terminals:
 ./build/run_live_pipeline 239.1.1.1 15001 lo 10   # listens, prints stats on exit
@@ -125,16 +153,18 @@ What that does **not** show: **every run has 0 fills**, because a replay rebuild
 | `backpressure` | Inbound SPSC rejects when full, and it's counted |
 | `conservation` | Same stream twice -> identical fill counts/qty |
 | `no_lost_fills` | 500,000 events, enough to overflow the outbound queue: every match reaches the drain thread, including when `stop()` runs with a backlog (BUGS_FOUND.md #21) |
+| `ingress` | Both ingress designs, 2 and 4 senders, capacities down to 8: exactly-once delivery, per-sender order, bounded backlog |
+| `strategy_pipeline` | Feed and maker on separate threads: no fill lost, position limit never exceeded, and the maker's position equals one derived independently from the engine's book. Includes an ingress that delays cancels on purpose, and a stalled log that must not stop quoting |
 | `feed_adapter` | ITCH A/X/E/U/D -> MarketDataMsg via the real GapBuffer: partial cancel and execution become remaining-size modifies, replace becomes cancel + new with inherited side, unknown refs are counted (BUGS_FOUND.md #16) |
 | `gap_injection` | A real sequence gap is detected, held, and correctly reordered on fill |
-| `market_maker` | Exact round-trip P&L, correct fill-side attribution (aggressor *and* passive), skew direction, position-limit enforcement |
+| `market_maker` | Exact round-trip P&L, orders filled in pieces, correct fill-side attribution (aggressor *and* passive), skew direction, position-limit enforcement |
 | `live_multicast` | Real UDP multicast socket (not a function call) delivers every packet correctly through GapBuffer -> ItchAdapter -> Pipeline -> fills |
 | `live_retransmit` | Same, with ~10% of packets (including the first and the tail) never sent: heartbeats reveal tail loss, `RetransmitClient` recovers every message over UDP from a real re-request server, 1000/1000 in order, session complete after End of Session (BUGS_FOUND.md #20) |
 | `itch50_oracle` | `itch50.hpp` vs an independent third-party ITCH 5.0 implementation: 1,214 messages, 10,327 field checks incl. boundary values; also requires the vendored feed parser to agree with it (BUGS_FOUND.md #15, fixed upstream) |
 | `itch50_replay_e2e` | Real NASDAQ file framing through the real pipeline and engine, 3 symbols x (from start / mid-day snapshot / reference only): engine book == independently derived book, 0 fills, capacity-overflow detection |
 | `check_macro_fails` (CI-only, not ctest) | Proves the test framework itself can't silently no-op under `-DNDEBUG` |
 
-## Twenty-two issues found composing this stack
+## Twenty-four issues found composing this stack
 
 Found by building, running and sanitizing the integration. Most were
 invisible until the pieces were wired together, and one appeared only on
@@ -166,6 +196,8 @@ tick-to-trade/
 │   ├── feed.hpp              # synthetic + pcap-style deterministic streams
 │   ├── itch_adapter.hpp      # MoldUDP/ITCH bytes -> MarketDataMsg, via GapBuffer
 │   ├── log_sink.hpp          # off-hot-path file logging
+│   ├── ingress.hpp           # two senders into one engine: lanes or MPSC
+│   ├── strategy_pipeline.hpp # feed + market maker on separate threads
 │   ├── market_maker.hpp      # inventory-aware quoting, P&L, position limits
 │   └── check.hpp             # NDEBUG-independent test assertions
 ├── tools/
@@ -173,7 +205,7 @@ tick-to-trade/
 │   ├── run_feed_pipeline.cpp
 │   └── run_market_maker_demo.cpp
 ├── bench/{bench_pipeline,bench_tick_to_trade}.cpp
-├── tests/                    # 11 ctest suites + 1 CI-only negative test
+├── tests/                    # 13 ctest suites + 1 CI-only negative test
 ├── docs/{design,strategy-notes}.md
 ├── BUGS_FOUND.md
 ├── BENCHMARK_RESULTS.md

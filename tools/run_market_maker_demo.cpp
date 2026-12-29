@@ -68,7 +68,8 @@ int main(int argc, char** argv) {
     // both ways (old default 0.0001 vs this calibrated value, same
     // deterministic seed) before shipping — both produce stable,
     // bounded positions and no crashes; the calibrated value trades more
-    // actively (2,098 vs 1,287 fills over 20,000 events) and different
+    // actively (2,098 vs 1,287 fills over 20,000 events, measured before
+    // BUGS_FOUND.md #23 was fixed; the calibrated value now gives 4,890) and different
     // P&L, an honest behavioral difference, not evidence of breakage.
     // Per docs/strategy-notes.md and market_maker.hpp: this measures
     // sigma from real data, nothing else — half_spread, k, and the T-t
@@ -190,7 +191,7 @@ int main(int argc, char** argv) {
             m.order_id = next_mm_id; m.symbol = kSymbol; m.side = Side::Buy;
             m.price = q.bid; m.qty = cfg.quote_qty;
             submit_retry(m);
-            mm.register_order(next_mm_id, Side::Buy);
+            mm.register_order(next_mm_id, Side::Buy, cfg.quote_qty);
             current_bid_id = next_mm_id++; ++new_order_attempts;
         }
         if (q.ask != PRICE_INVALID) {
@@ -199,7 +200,7 @@ int main(int argc, char** argv) {
             m.order_id = next_mm_id; m.symbol = kSymbol; m.side = Side::Sell;
             m.price = q.ask; m.qty = cfg.quote_qty;
             submit_retry(m);
-            mm.register_order(next_mm_id, Side::Sell);
+            mm.register_order(next_mm_id, Side::Sell, cfg.quote_qty);
             current_ask_id = next_mm_id++; ++new_order_attempts;
         }
         wait_caught_up();

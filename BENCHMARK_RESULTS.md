@@ -201,3 +201,26 @@ All 8 runs agree: 193 levels, 1,651,509 messages through the real matching engin
 taskset -c 2 chrt -f 50 ./build/bench_pipeline 200000
 taskset -c 2 chrt -f 50 ./build/bench_tick_to_trade 100000
 ```
+
+## Two senders: lanes vs MPSC (`bench_ingress 5`)
+
+Intel(R) Core(TM) Ultra 7 155H, host: WSL2, g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0, threads not pinned, 2026-12-29.
+
+```
+CPUs: 8, runs: 5 (medians shown)
+Throughput
+  lanes  1 sender(s):    82.1 M msg/s  [72.5 - 107.0]
+  mpsc   1 sender(s):    21.9 M msg/s  [20.1 - 47.2]
+  lanes  2 sender(s):   190.0 M msg/s  [160.7 - 196.7]
+  mpsc   2 sender(s):    28.8 M msg/s  [25.5 - 29.4]
+  lanes  4 sender(s):   100.9 M msg/s  [91.9 - 113.5]
+  mpsc   4 sender(s):    26.3 M msg/s  [22.4 - 28.9]
+Delay of an urgent message (send to poll)
+  lanes  feed idle: p50        145 ns   p99       3698 ns
+  mpsc   feed idle: p50        261 ns   p99       4257 ns
+  lanes  feed busy: p50        294 ns   p99       3379 ns
+  mpsc   feed busy: p50     137684 ns   p99     160007 ns
+```
+
+"Feed busy" is the case that decides the default: a cancel sent while the
+feed has a backlog. See docs/design.md, "Two senders".
