@@ -51,8 +51,9 @@ faster). Logging happens off the match thread, on the drain thread.
 flowchart LR
     F[Feed thread] --> I["Ingress<br/>one lane per sender"]
     I --> C[MatchingEngine thread]
-    C -->|"ExecutionReport (SPSC)"| S["Strategy thread<br/>log, position, quotes"]
+    C -->|"ExecutionReport (SPSC)"| S["Strategy thread<br/>position, quotes"]
     S -->|"quotes and cancels"| I
+    S -->|"LogEntry (SPSC)"| L[Log thread]
 ```
 
 The engine's own inbound queue allows one producer, so two senders need
@@ -67,9 +68,10 @@ same interface:
 With two senders of very different urgency, lanes fit better; see
 `bench_ingress` in [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md).
 
-Two rules keep the loop correct, both explained in
+Three rules keep the loop correct, all explained in
 `include/hft/strategy_pipeline.hpp`: the strategy thread never blocks on
-sending (it would deadlock with an engine waiting to report fills), and it
+sending (it would deadlock with an engine waiting to report fills), logging has
+its own thread so a slow disk cannot stop quoting, and the strategy thread
 quotes only after its cancels are processed and every earlier fill is read, so
 the position limit is a hard limit.
 
@@ -152,7 +154,7 @@ What that does **not** show: **every run has 0 fills**, because a replay rebuild
 | `conservation` | Same stream twice -> identical fill counts/qty |
 | `no_lost_fills` | 500,000 events, enough to overflow the outbound queue: every match reaches the drain thread, including when `stop()` runs with a backlog (BUGS_FOUND.md #21) |
 | `ingress` | Both ingress designs, 2 and 4 senders, capacities down to 8: exactly-once delivery, per-sender order, bounded backlog |
-| `strategy_pipeline` | Feed and maker on separate threads: no fill lost, position limit never exceeded, and the maker's position equals one derived independently from the engine's book. Includes an ingress that delays cancels on purpose |
+| `strategy_pipeline` | Feed and maker on separate threads: no fill lost, position limit never exceeded, and the maker's position equals one derived independently from the engine's book. Includes an ingress that delays cancels on purpose, and a stalled log that must not stop quoting |
 | `feed_adapter` | ITCH A/X/E/U/D -> MarketDataMsg via the real GapBuffer: partial cancel and execution become remaining-size modifies, replace becomes cancel + new with inherited side, unknown refs are counted (BUGS_FOUND.md #16) |
 | `gap_injection` | A real sequence gap is detected, held, and correctly reordered on fill |
 | `market_maker` | Exact round-trip P&L, orders filled in pieces, correct fill-side attribution (aggressor *and* passive), skew direction, position-limit enforcement |
@@ -162,7 +164,7 @@ What that does **not** show: **every run has 0 fills**, because a replay rebuild
 | `itch50_replay_e2e` | Real NASDAQ file framing through the real pipeline and engine, 3 symbols x (from start / mid-day snapshot / reference only): engine book == independently derived book, 0 fills, capacity-overflow detection |
 | `check_macro_fails` (CI-only, not ctest) | Proves the test framework itself can't silently no-op under `-DNDEBUG` |
 
-## Twenty-three issues found composing this stack
+## Twenty-four issues found composing this stack
 
 Found by building, running and sanitizing the integration. Most were
 invisible until the pieces were wired together, and one appeared only on

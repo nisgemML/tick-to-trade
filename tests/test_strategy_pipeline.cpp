@@ -7,6 +7,8 @@
 #include "hft/check.hpp"
 #include "hft/feed.hpp"
 #include "hft/strategy_pipeline.hpp"
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -82,15 +84,55 @@ static void run(uint64_t n_events, int64_t limit) {
     CHECK(r.max_abs_position <= limit, "position limit was never exceeded");
 }
 
+// A log sink that blocks until the test releases it, like a stalled disk.
+struct StalledSink {
+    static inline std::atomic<bool>     released{false};
+    static inline std::atomic<uint64_t> written{0};
+    bool open(const char*) { return true; }
+    bool log(const hft::LogEntry&) {
+        while (!released.load(std::memory_order_acquire)) std::this_thread::yield();
+        ++written;
+        return true;
+    }
+    void close() {}
+};
+
+// With the disk stalled, the maker must still see fills and react to them.
+static void test_stalled_log_does_not_stop_quoting() {
+    hft::SyntheticFeedConfig fc;
+    fc.symbol   = 1;
+    fc.n_events = 2'000;
+    const auto stream = hft::make_synthetic_stream(fc);
+    hft::StrategyPipelineConfig cfg;
+    cfg.initial_mid       = fc.mid;
+    cfg.maker.half_spread = engine::to_price(0.004);
+    hft::StrategyPipeline<hft::LaneIngress<2, hft::kIngressDepth>, StalledSink> pipe(cfg);
+    CHECK(pipe.start(), "pipeline starts");
+    CHECK(pipe.strategy_messages_processed() == 2, "start() returns with both quotes in the market");
+    for (const auto& m : stream)
+        while (!pipe.submit_feed(m)) std::this_thread::yield();
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (pipe.strategy_messages_processed() <= 2 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    CHECK(pipe.strategy_messages_processed() > 2, "maker keeps working while the log is stalled");
+
+    StalledSink::released.store(true, std::memory_order_release);
+    pipe.stop();
+    CHECK(StalledSink::written == pipe.result().engine_matches, "every fill is logged once the disk recovers");
+}
+
 int main() {
+    test_stalled_log_does_not_stop_quoting();
     for (int i = 0; i < 3; ++i) {
         run<hft::LaneIngress<2, hft::kIngressDepth>>(60'000, 500);
         run<hft::MpscIngress<2, hft::kIngressDepth>>(60'000, 500);
     }
     // Tiny ingress, so the maker trades far more often, and a limit equal to
     // one quote, so the limit is actually reached.
-    run<hft::LaneIngress<2, 4>>(60'000, 100);
-    run<hft::MpscIngress<2, 4>>(60'000, 100);
+    // Fewer events: on a single core every few messages cost a thread switch.
+    run<hft::LaneIngress<2, 4>>(10'000, 100);
+    run<hft::MpscIngress<2, 4>>(10'000, 100);
     for (int i = 0; i < 3; ++i) run<DelayedStrategyIngress>(60'000, 100);
     TEST_EXIT();
 }

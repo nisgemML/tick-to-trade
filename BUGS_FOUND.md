@@ -170,3 +170,10 @@ See:
 **Why nothing caught it:** every test filled a resting order with a single report. The class comment warned about exactly this kind of confusion for `rpt.side`, but not for `leaves_qty`.  
 **Fix:** the maker records each order's size and counts down its own remaining quantity.  
 **Test:** `market_maker` case 7, and `strategy_pipeline`, which compares the maker's position with one derived from the engine's book.
+
+### 24. Logging on the strategy thread stopped the market maker from quoting
+**Symptom:** CI's io_uring job failed `strategy_pipeline` with "the maker actually traded". Across 60,000 feed events the maker sent between 0 and 4 quotes. Positions and fills were still correct.  
+**Root cause:** the strategy thread logged each fill before moving on. With a slower log sink it was always working through old fills, so it almost never got to quote.  
+**Why nothing caught it earlier:** with the default sink on a developer machine, logging was fast enough to hide it. It took a different sink on CI's hardware.  
+**Fix:** a log thread fed by its own SPSC queue. `start()` also now returns only once the first quotes are in the market, so a short feed cannot finish before the maker begins.  
+**Test:** `strategy_pipeline` runs with a log sink that is completely stalled and requires the maker to keep reacting to fills.

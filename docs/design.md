@@ -18,6 +18,8 @@ Stop: running_=false; engine.stop() joins; drain exhausts outbound; close sink. 
 Feed thread ---> ingress ---> engine thread ---> SPSC outbound ---> strategy thread
                     ^                                                     |
                     +--------------- quotes and cancels ------------------+
+                                                                          |
+                                             log thread <--- SPSC log queue
 ```
 
 **Why lanes by default.** The MPSC queue is a good fit when there are many
@@ -44,6 +46,11 @@ is one round trip without quotes.
 **Shutdown.** Finish the feed, pull the quotes, stop the engine while the
 strategy thread is still reading, then read what is left.
 
-**Not solved.** Fills are logged on the strategy thread, so a slow disk delays
-quoting. Matching order between the two senders depends on timing, so unlike
+**Logging has its own thread.** The first version logged on the strategy
+thread. With a slower log sink the maker spent the run logging old fills and
+sent two to four quotes (BUGS_FOUND.md #24). A full log queue still makes the
+strategy wait, since losing a fill record is worse, but that wait cannot
+deadlock: the log thread depends only on the disk.
+
+**Not solved.** Matching order between the two senders depends on timing, so unlike
 the single-sender pipeline, two runs differ.

@@ -4,9 +4,11 @@
 //   feed thread ------> ingress ---> engine thread ---> outbound queue
 //   (caller)               ^                                 |
 //                          +------- strategy thread <--------+
-//                                   (log, position, quotes)
+//                                   (position, quotes)
+//                                          |
+//                                          +---> log thread ---> disk
 //
-// Two rules keep this correct.
+// Three rules keep this correct.
 //
 // 1. The strategy thread never blocks on sending. It both reads fills and
 //    sends orders. If it waited for ingress space while the engine waited for
@@ -18,6 +20,9 @@
 //    then, and only then sends new quotes. At that moment none of its orders
 //    are live and no fill is unseen, so the position limit is a hard limit.
 //    The cost is one round trip with no quotes in the market.
+//
+// 3. Logging has its own thread. On the strategy thread, a slow log sink would
+//    leave the maker reading old fills instead of quoting (BUGS_FOUND.md #24).
 
 #include "core/matching_engine.hpp"
 #include "hft/ingress.hpp"
@@ -55,6 +60,7 @@ struct StrategyPipelineResult {
     uint64_t reports_received    = 0;
     uint64_t reports_dropped     = 0;
     uint64_t log_failures        = 0;
+    uint64_t log_waits           = 0;   // strategy had to wait for a full log queue
     int64_t  max_abs_position    = 0;
     engine::Price last_trade     = 0;
     MarketMakerStats maker{};
@@ -63,8 +69,9 @@ struct StrategyPipelineResult {
 // A short backlog on purpose. A deep one would let the feed run far ahead of
 // the engine, and quotes would be based on, and queue behind, old data.
 inline constexpr std::size_t kIngressDepth = 1024;
+inline constexpr std::size_t kLogDepth     = 1u << 16;
 
-template <typename Ingress = LaneIngress<2, kIngressDepth>>
+template <typename Ingress = LaneIngress<2, kIngressDepth>, typename Sink = LogSink>
 class StrategyPipeline {
 public:
     static constexpr std::size_t     kFeed         = 0;
@@ -76,12 +83,15 @@ public:
         : cfg_(std::move(cfg)),
           ingress_(std::make_unique<Ingress>()),
           engine_(std::make_unique<engine::MatchingEngine>()),
+          log_queue_(std::make_unique<LogQueue>()),
           maker_(cfg_.symbol, cfg_.maker, /*account_id=*/999) {}
 
     ~StrategyPipeline() { stop(); }
     StrategyPipeline(const StrategyPipeline&)            = delete;
     StrategyPipeline& operator=(const StrategyPipeline&) = delete;
 
+    // Returns once the first quotes are in the market, so the feed cannot
+    // finish before the maker has begun.
     bool start() {
         if (started_) return false;
         if (!engine_->register_symbol(cfg_.symbol)) return false;
@@ -92,8 +102,13 @@ public:
         }});
         engine_->set_wait_when_outbound_full(true);   // strategy_ reads until stop() ends
         engine_->start(cfg_.engine_cpu);
+        logger_   = std::thread([this] { log_loop(); });
         strategy_ = std::thread([this] { strategy_loop(); });
         started_ = true;
+        while (!first_quotes_sent_.load(std::memory_order_acquire) ||
+               ingress_->completed(kStrategy) < first_quotes_) {
+            std::this_thread::yield();
+        }
         return true;
     }
 
@@ -121,11 +136,18 @@ public:
         // 4. Nothing more will be produced: read the rest and exit.
         engine_stopped_.store(true, std::memory_order_release);
         strategy_.join();
+        strategy_done_.store(true, std::memory_order_release);
+        logger_.join();
         sink_.close();
         result_.engine_messages = ingress_->completed(kFeed) + ingress_->completed(kStrategy);
         result_.engine_matches  = engine_->matches_generated();
         result_.reports_dropped = engine_->reports_dropped();
         result_.maker           = maker_.stats();
+    }
+
+    // Quotes and cancels the engine has finished with. Safe while running.
+    [[nodiscard]] uint64_t strategy_messages_processed() const noexcept {
+        return ingress_->completed(kStrategy);
     }
 
     // Valid after stop().
@@ -134,6 +156,7 @@ public:
 
 private:
     enum class State { Quoting, Cancelling, Done };
+    using LogQueue = engine::SPSCQueue<LogEntry, kLogDepth>;
 
     void strategy_loop() {
         State    state          = State::Quoting;
@@ -159,6 +182,10 @@ private:
                     quotes_pulled_.store(true, std::memory_order_release);
                 } else {
                     send_quotes();
+                    if (!first_quotes_sent_.load(std::memory_order_relaxed)) {
+                        first_quotes_ = result_.strategy_sent;
+                        first_quotes_sent_.store(true, std::memory_order_release);
+                    }
                     need_requote = false;
                     state = State::Quoting;
                 }
@@ -254,28 +281,50 @@ private:
         e.side       = (rpt.side == engine::Side::Buy) ? 'B' : 'S';
         e.event_type = 'F';
         e.symbol[0]  = 'X';
-        if (!sink_.log(e)) ++result_.log_failures;
+        // Waiting cannot deadlock: logger_ depends on nothing but the disk.
+        if (log_queue_->try_push(e)) [[likely]] return;
+        ++result_.log_waits;
+        while (!log_queue_->try_push(e)) std::this_thread::yield();
+    }
+
+    void log_loop() {
+        LogEntry e{};
+        for (;;) {
+            const bool last_pass = strategy_done_.load(std::memory_order_acquire);
+            bool any = false;
+            while (log_queue_->try_pop(e)) {
+                any = true;
+                if (!sink_.log(e)) ++result_.log_failures;
+            }
+            if (last_pass) return;
+            if (!any) std::this_thread::yield();
+        }
     }
 
     StrategyPipelineConfig cfg_;
     std::unique_ptr<Ingress> ingress_;
     std::unique_ptr<engine::MatchingEngine> engine_;   // joins its thread first
-    LogSink     sink_;
+    std::unique_ptr<LogQueue> log_queue_;
+    Sink        sink_;
     MarketMaker maker_;
     std::thread strategy_;
+    std::thread logger_;
     bool started_ = false;
     bool stopped_ = false;
     std::atomic<bool> stop_quoting_{false};
     std::atomic<bool> quotes_pulled_{false};
     std::atomic<bool> engine_stopped_{false};
+    std::atomic<bool> strategy_done_{false};
+    std::atomic<bool> first_quotes_sent_{false};
+    uint64_t          first_quotes_ = 0;   // published by first_quotes_sent_
 
     // Strategy thread only, until stop() has joined it.
     engine::OrderId next_id_ = kFirstQuoteId;
     engine::OrderId bid_id_  = 0;
     engine::OrderId ask_id_  = 0;
 
-    // Each field has one writer: feed_* the feed thread, the rest the
-    // strategy thread, or stop() after joining it.
+    // Each field has one writer: feed_* the feed thread, log_failures the log
+    // thread, the rest the strategy thread, or stop() after joining them.
     StrategyPipelineResult result_{};
 };
 

@@ -34,7 +34,8 @@
 ## Two-sender pipeline
 
 - Synthetic feed only; not yet connected to the multicast or ITCH replay path.
-- Fills are logged on the strategy thread, so slow logging delays quoting.
+- Fills are logged from a separate thread through a 65,536-entry queue. If the log falls further behind than that, quoting waits for it (`log_waits`).
 - Results vary from run to run, because matching order between the two senders depends on timing.
 - The maker is out of the market for one round trip each time it requotes.
 - It requotes after any fill it sees, not on a price or queue-position signal.
+- Expects at least one core each for the feed, engine and strategy threads. The engine spins when idle, so on one core it still gives correct results but runs very slowly.
