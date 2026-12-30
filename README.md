@@ -225,7 +225,7 @@ committed before the first run.
 
 **It mostly did not.** On AAPL and MSFT, within one second the price moved against
 the maker by at least 1.4 times the spread it earned. Inventory skew cut the swings in
-half-hour P&L by 60 to 86%. Reacting in 1 ms instead of 10 us cost 0.15 to 3 cents
+half-hour P&L by 60 to 86% at 10 us. Reacting in 1 ms instead of 10 us cost 0.15 to 3 cents
 a share. It is one day, and history does not react to the maker's quotes.
 
 ## Twenty-five issues found composing this stack
