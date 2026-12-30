@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/nisgemML/udp-multicast-receiver/actions/workflows/ci.yml/badge.svg)](https://github.com/nisgemML/udp-multicast-receiver/actions/workflows/ci.yml)
 
-A production-grade MoldUDP64 multicast feed receiver in C++20. Handles sequence gaps, retransmit requests, out-of-order delivery, and redundant A/B feed lines — then reconstructs a full multi-symbol limit order book from the resulting ITCH 5.0 stream and wires it into a measurable tick-to-trade decision pipeline.
+A MoldUDP64 multicast feed receiver in C++20. Handles sequence gaps, retransmit requests, out-of-order delivery, and redundant A/B feed lines — then reconstructs a full multi-symbol limit order book from the resulting ITCH 5.0 stream and wires it into a measurable tick-to-trade decision pipeline.
 
 This is the full path from raw UDP datagrams to a decision: MoldUDP64 → gap-free ITCH stream → order book → decision, with a real latency measurement at the last step, not just the first.
 
@@ -112,7 +112,7 @@ Live UDP multicast socket with `SO_TIMESTAMPING`. Key design decisions:
 
 **`SO_RCVBUF` is verified, not assumed:** Linux silently clamps `SO_RCVBUF` to `net.core.rmem_max` (~208 KB on a stock kernel), so an 8 MB request can quietly become a fraction of that. `open()` tries `SO_RCVBUFFORCE`, falls back to `SO_RCVBUF`, reads back what was actually granted, and exposes `recv_buffer_shortfall()` — the `receiver` binary warns on it. See `docs/linux-tuning.md` §5a.
 
-**Busy-poll with `PAUSE`:** the receive loop calls `recvmsg(MSG_DONTWAIT)` in a tight loop with `__builtin_ia32_pause()` on empty returns. On a dedicated isolated core with `SCHED_FIFO`, this achieves the lowest possible receive latency. The `PAUSE` hint reduces memory bus traffic and power consumption during idle spins.
+**Busy-poll with `PAUSE`:** the receive loop calls `recvmsg(MSG_DONTWAIT)` in a tight loop with `__builtin_ia32_pause()` on empty returns. It avoids the sleep and wake-up of a blocking call, at the cost of a full core. The `PAUSE` hint reduces memory bus traffic and power consumption during idle spins.
 
 **Source-specific multicast (SSM):** when `source_ip` is set, uses `IP_ADD_SOURCE_MEMBERSHIP` instead of `IP_ADD_MEMBERSHIP`. SSM filters at the network layer — the kernel drops non-matching datagrams before they reach userspace. Production NASDAQ feeds use SSM to reduce spurious traffic.
 

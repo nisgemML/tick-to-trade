@@ -348,12 +348,13 @@ version processes one `int64_t` per iteration; the AVX2 version uses
 ```cpp
 // AVX2: 4 × int64 compared per instruction
 __m256i target = _mm256_set1_epi64x(price);
-for (uint32_t i = 0; i < n; i += 4) {
-    __m256i chunk  = _mm256_loadu_si256((__m256i*)(prices + i));
+for (uint32_t i = count; i >= 4; i -= 4) {      // the best price is last
+    __m256i chunk  = _mm256_loadu_si256((__m256i*)(prices + i - 4));
     __m256i cmp    = _mm256_cmpeq_epi64(chunk, target);
     int     mask   = _mm256_movemask_epi8(cmp);
-    if (mask) return i + (__builtin_ctz(mask) / 8);
+    if (mask) return i - 1 - __builtin_clz(mask) / 8;
 }
+// the last 0-3 levels are checked one at a time
 ```
 
 Measured speedup: **1.6× at p50** (42 ns vs 67 ns, N=128 levels).
@@ -368,9 +369,9 @@ and pointer-chase per match — each a likely cache miss.
 Struct-of-arrays separates hot (price) from cold (qty, count):
 
 ```
-prices[]       [99.95] [99.90] [99.85] ...   ← L1-resident during match sweep
-qtys[]         [ 1000] [  500] [  200] ...   ← touched only on confirmed cross
-order_counts[] [    3] [    2] [    1] ...
+prices[]       ... [99.85] [99.90] [99.95]   ← searched; best price last
+qtys[]         ... [  200] [  500] [ 1000]   ← touched only when needed
+order_counts[] ... [    1] [    2] [    3]
 ```
 
 At N=128 levels: `prices[]` = 1 KB → fits entirely in L1 (32–64 KB).
@@ -380,8 +381,8 @@ Cache-miss rates have not been measured; see [LIMITATIONS.md](LIMITATIONS.md).
 array index in each order slot for O(1) cancel. But `remove_level()` uses
 `memmove` to keep the arrays sorted — invalidating stored indices. Fixed by
 storing the order's **price** instead (stable across shifts) and doing an
-O(depth) `find_level(price)` on cancel. Faster in practice: depth is small
-and the scan is L1-resident.
+O(depth) `find_level(price)` on cancel. The scan starts at the best price,
+where most cancels happen, so it is usually short.
 
 ### Lock-free SPSC — release/acquire only
 
@@ -398,18 +399,18 @@ out = buffer_[rp];
 Two atomic variables, no mutex, no CAS, no ABA. Producer and consumer heads
 on **separate 64-byte cache lines** — no false sharing. SPSC enqueue: **32 ns** p50 (`PROFILING.md`).
 
-### Pool allocator — deterministic O(1) allocation
+### Order slots — fixed pool with a free list
 
-Every `Order` lives in a pre-allocated `mmap`'d slab pinned with `mlock`.
-Allocation = free-list head load + pointer swap. **~3–5 ns, no system calls,
-no page faults after warmup.**
+Resting orders live in fixed arrays inside `OrderBook`, linked by slot index.
+Taking or returning a slot pops or pushes the head of a free list, so the
+matching path never calls the allocator. `util::PoolAllocator` is a separate,
+tested component that the engine does not use.
 
 ### Fibonacci hashing
 
 Order ID → slot lookup uses Fibonacci hashing (`key × 2⁶⁴/φ >> shift`).
-Maps sequential integer IDs uniformly — avoids the modulo clustering that
-causes linear probing to degrade on sequential workloads.
-Expected probe length: **1.5 at 50% load**.
+Sequential ids spread evenly: with 60,000 of them live, the longest run of
+occupied slots is 2. An earlier version of this hash did the opposite (bug #16).
 
 ---
 
@@ -421,7 +422,7 @@ lob-engine/
 │   ├── core/
 │   │   ├── types.hpp                # Price, Qty, Order, ExecutionReport
 │   │   ├── spsc_queue.hpp           # Lock-free SPSC (release/acquire, no fence)
-│   │   ├── mpmc_queue.hpp           # Lock-free MPMC (Vyukov per-slot sequence)
+│   │   ├── mpmc_queue.hpp           # Bounded MPMC (Vyukov per-slot sequence)
 │   │   ├── order_book.hpp           # SoA LOB + AVX2 find_level
 │   │   ├── matching_engine.hpp      # Orchestrator + thread management +
 │   │   │                            # checked CPU pin / SCHED_FIFO status
@@ -534,7 +535,7 @@ ctest --test-dir build --output-on-failure
 ## What Is Not Here (Intentionally)
 
 **Network transport:** `MarketDataIngestion` accepts `span<const uint8_t>`.
-Plugging in DPDK or kernel-bypass UDP is a one-function change.
+A kernel-bypass receiver would feed the same function; none is built here.
 `examples/feed_to_execution_demo.cpp` demonstrates the integration piece
 that transport plugs into — draining `MarketDataIngestion`'s output and
 calling `MatchingEngine::submit()` — which had no code anywhere
