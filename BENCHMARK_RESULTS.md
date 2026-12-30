@@ -235,7 +235,9 @@ All 8 runs agree: 193 levels, 1,651,509 messages through the real matching engin
 
 **What this does not show.** (a) Nasdaq BX is a small venue -- 15-60 resting orders per symbol -- so the engine's 65,536-order capacity (BUGS_FOUND.md #17) was never approached; that needs a main-venue day. (b) Levels are compared on price, total quantity and order count, **not FIFO order within a level**: the engine tracks queue priority, the reference book does not. (c) Partial cancels (`X`) are rare in this file (1-54 per symbol at the first-run cut points), so that path is exercised but thinly. (d) The throughput figure is reference-only and includes decompression; no engine-mode throughput is claimed. (e) One machine, one run per cell, no repeat-run variance measured. (f) The reference book and the translator are both mine, and both follow my reading of the spec; independence comes from the third-party oracle test for field decoding and from the real file itself, where a semantic misreading would show up as unknown references, leftover orders at end of day, or crossed books -- none did.
 
-## Isolated-core (fill on real hardware)
+## Isolated-core: not run yet
+
+No isolated-core result has been recorded. The commands for one:
 
 ```bash
 taskset -c 2 chrt -f 50 ./build/bench_pipeline 200000
