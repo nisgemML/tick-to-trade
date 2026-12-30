@@ -24,8 +24,8 @@
 //
 // Exit code: 0 = completed and (if the engine ran) its book matches the reference;
 //            1 = completed but the engine's book disagrees; 2 = usage/IO; 3 = symbol not found;
-//            4 = the symbol's book exceeded the engine's fixed capacity (OrderBook::kMaxOrders =
-//                65,536 live orders -- documented in options-engine's LIMITATIONS.md), so the
+//            4 = the symbol's book exceeded the engine's fixed capacity (OrderBook::kMaxOrders
+//                live orders or kMaxLevels price levels on a side -- documented in options-engine's LIMITATIONS.md), so the
 //                engine's book is truncated and comparing it to the reference is not meaningful.
 
 #include "hft/itch50.hpp"
@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
     uint64_t messages_read = 0, malformed = 0, truncated = 0, sent = 0, retries = 0, crossed_events = 0;
     bool engine_started = (a.engine_start_ns == 0);
     const uint64_t capacity = a.assume_capacity ? a.assume_capacity : engine::OrderBook::kMaxOrders;
-    uint64_t peak_resting = 0, first_exceeded_at = 0;
+    uint64_t peak_resting = 0, peak_levels = 0, first_exceeded_at = 0;
     std::vector<uint8_t> buf(65536);
 
     auto send = [&](const engine::MarketDataMsg& m) {
@@ -147,7 +147,10 @@ int main(int argc, char** argv) {
         if (ref.crossed()) ++crossed_events;
         if (engine_started && !a.no_engine) {
             peak_resting = std::max<uint64_t>(peak_resting, tr.resting());
-            if (!first_exceeded_at && tr.resting() > capacity) first_exceeded_at = messages_read;
+            const itch50::Bbo rb_now = ref.bbo();
+            peak_levels = std::max<uint64_t>(peak_levels, std::max(rb_now.bid_levels, rb_now.ask_levels));
+            if (!first_exceeded_at && (tr.resting() > capacity || peak_levels > engine::OrderBook::kMaxLevels))
+                first_exceeded_at = messages_read;
         }
         if (engine_started) for (int i = 0; i < out.n; ++i) send(out.msgs[i]);
     }
@@ -197,10 +200,10 @@ int main(int argc, char** argv) {
         rb.orders, rb.bid_px, U(rb.bid_qty), rb.ask_px, U(rb.ask_qty), rb.bid_levels, rb.ask_levels, U(crossed_events), U(an.unknown_ref), U(an.over_reduce), U(an.duplicate_ref));
     if (cap_exceeded)
         std::fprintf(stderr,
-            "ENGINE CAPACITY EXCEEDED: peak %llu resting orders > engine capacity %llu (first at message %llu). The engine cannot rest the excess\n"
-            "orders (fixed-size slot pool, documented in options-engine LIMITATIONS.md), so its book is truncated and the comparison below is NOT\n"
+            "ENGINE CAPACITY EXCEEDED: peak %llu resting orders (limit %llu), peak %llu price levels on one side (limit %llu), first at message %llu.\n"
+            "The engine cannot rest the excess orders (fixed-size arrays, documented in options-engine LIMITATIONS.md), so its book is truncated and the comparison below is NOT\n"
             "meaningful. Re-run with --no-engine for the reference book, or choose a less active symbol.\n",
-            U(peak_resting), U(capacity), U(first_exceeded_at));
+            U(peak_resting), U(capacity), U(peak_levels), U(engine::OrderBook::kMaxLevels), U(first_exceeded_at));
     if (have_engine && !cap_exceeded)
         std::fprintf(stderr, "depth:    compared %zu bid + %zu ask levels (price, total qty, order count): %s\n", depth_bid_n, depth_ask_n,
                      depth_ok ? "all equal" : "MISMATCH");

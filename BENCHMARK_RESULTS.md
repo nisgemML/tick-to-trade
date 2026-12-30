@@ -153,13 +153,53 @@ these three books held at most 65,536 resting orders.
 **What this does not show.** (a) **`fills=0` everywhere.** The replay rebuilds the book from
 NASDAQ's own add/execute/cancel/replace/delete messages, so it validates *book maintenance at
 real depth*, around 4,000-5,000 price levels per book, not the engine's crossing logic. Matching
-is covered by the 1M-event conservation test against an independent model in options-engine. (b)
+is checked separately, in the next section. (b)
 Levels are compared on price, total quantity and order count, not FIFO order within a level (as
 for BX). (c) Three symbols and four cut points, not every symbol at every message. (d) The
 65,536-order capacity was not reached by these books at these cut points, so the overflow path
 remains validated only by the synthetic scale test (BUGS_FOUND.md #17). (e) No engine-mode
 throughput is claimed: each cut point re-streams the file through gzip and the reference book,
 which dominates the wall time.
+
+## Matching against NASDAQ's own executions
+
+`replay_itch50_match` sends each execution in the file to the engine as an incoming order. The
+engine has to trade the same resting order, at the same price and quantity, that NASDAQ reported.
+Window 09:30:30 to 15:59:00, so the opening and closing crosses are left out.
+
+```bash
+gzip -dc 01302020.NASDAQ_ITCH50.gz |
+    ./build/replay_itch50_match - TSLA --start-ns 34230000000000 --stop-ns 57540000000000 --explain 5
+```
+
+| Venue, day | Symbol | Executions | Same resting order | Lowest order number | Not checked | Final book: levels compared / differ |
+|---|---|---:|---:|---:|---:|---:|
+| NASDAQ 2020-01-30 | AAPL | 50,953 | 50,953 (100%) | 50,953 | 223 | 5,450 / 0 |
+| NASDAQ 2020-01-30 | MSFT | 80,087 | 80,087 (100%) | 80,087 | 719 | 4,090 / 0 |
+| NASDAQ 2020-01-30 | TSLA | 82,291 | 81,788 (99.39%) | 82,291 | 510 | 4,767 / 0 |
+| **NASDAQ total** | | **213,331** | **212,828 (99.76%)** | **213,331** | 1,452 | 14,307 / 0 |
+| Nasdaq BX 2019-12-30 | AAPL | 1,392 | 1,392 (100%) | not measured | 50 with SPY | all equal |
+| Nasdaq BX 2019-12-30 | SPY | 7,348 | 7,348 (100%) | not measured | | all equal |
+
+"Lowest order number" counts executions where the order NASDAQ traded had the lowest order number
+of all orders resting at that price. "Not checked" are `C` messages: executions at a price other
+than the displayed one.
+
+**The 503 TSLA differences.** In every one, the engine had an order first in the queue that
+appeared in the feed earlier, and NASDAQ traded an order that appeared later but had a lower order
+number. For example, order 114412 first appeared at 09:30:30.029, and at 09:51:12 NASDAQ traded it
+ahead of order 12855208, displayed since 08:59:00. The feed holds 20,168 TSLA orders that appear
+after a higher number, many of them in batches of 90 between 09:30:35 and 09:30:39.
+
+So on this data NASDAQ's queue follows the order number, not the moment an order is displayed. The
+engine uses arrival order. For the other 99.76% the two rules give the same answer. The feed does
+not say why these orders were displayed late, and this file does not claim a reason.
+
+**What this found.** The first AAPL run agreed on only 98.09%, because the book ran out of price
+levels (BUGS_FOUND.md #25).
+
+**What this does not show.** ITCH does not contain the incoming order, so its price is taken from
+the execution. Order types, hidden orders and the auctions are not tested.
 
 ## Real NASDAQ data: Nasdaq BX, 2019-12-30
 

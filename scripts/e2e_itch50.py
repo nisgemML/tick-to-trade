@@ -8,7 +8,7 @@ real matching engine -- both from the start of the day and from a mid-day snapsh
 reference book, per-type counts, translator counters, and that the ENGINE'S final book equals
 the expected book with zero fills (the synthetic book never crosses, so any fill is a bug).
 """
-import json, os, subprocess, sys, tempfile
+import json, os, struct, subprocess, sys, tempfile
 
 replay, datadir = sys.argv[1], sys.argv[2]
 exp = json.load(open(os.path.join(datadir, 'synth_day.expected.json')))
@@ -66,6 +66,23 @@ check(rc == 4 and r is not None and r['engine']['capacity_exceeded'] and r['agre
       f"capacity overflow not reported: rc={rc} engine={r and r['engine']}")
 rc, r, _ = run('SYNB', ['--assume-engine-capacity', '100000'])
 check(rc == 0 and r['engine']['capacity_exceeded'] is False and r['engine']['peak_resting'] > 0, "peak_resting not reported correctly under normal capacity")
+
+# Too many price levels, with few orders, must be reported the same way.
+def level_file(path, levels):
+    def msg(body): return struct.pack('>H', len(body)) + body
+    def head(kind, i): return kind + struct.pack('>HH', 1, 0) + (34_200_000_000_000 + i).to_bytes(6, 'big')
+    with open(path, 'wb') as f:
+        f.write(msg(head(b'R', 0) + b'DEEP    ' + b'QN' + struct.pack('>I', 100) + b'NCZ PNN1N' + struct.pack('>I', 0) + b'N'))
+        for i in range(levels):
+            f.write(msg(head(b'A', i + 1) + struct.pack('>Q', i + 1) + b'B' + struct.pack('>I', 100) + b'DEEP    ' + struct.pack('>I', 2_000_000 - 100 * i)))
+with tempfile.TemporaryDirectory() as td:
+    itch = os.path.join(td, 'deep.itch')
+    for levels, want in ((8192, 0), (8193, 4)):
+        level_file(itch, levels)
+        rc, r, err = run('DEEP', [])
+        print(f"DEEP [{levels} bid levels]: rc={rc}")
+        check(rc == want, f"{levels} levels: rc={rc}, expected {want}\n{err}")
+itch = os.path.join(datadir, 'synth_day.itch')
 
 rc, r, _ = run('NOPE', ['--no-engine'])
 print(f"NOPE [unknown symbol]: rc={rc}")

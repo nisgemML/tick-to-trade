@@ -110,6 +110,7 @@ int main() {
         CHECK(s.agreed == s.executions, "engine picks the same order as the model every time");
         CHECK(s.unexpected == 0 && s.rejected_adds == 0 && s.unknown_ref == 0, "nothing else happened");
         CHECK(bad == 0 && compared > 0, "final books are identical");
+        CHECK(s.lowest_ref == s.executions && s.late_adds == 0, "arrival order and order number agree here");
     }
     {   // Joining mid-stream from a snapshot must not change the answer.
         MatchReplayer rp;
@@ -121,6 +122,23 @@ int main() {
         drive(ex, 50'000, 10);
         CHECK(rp.stats().executions > 1'000 && rp.stats().agreed == rp.stats().executions, "agrees after a snapshot start");
         CHECK(rp.mismatched_levels() == 0, "books identical after a snapshot start");
+    }
+    {   // An order taken off the book and shown again later under its old number,
+        // which the exchange still ranks first. Our engine puts it last. The tool
+        // must report the disagreement and the evidence for the reason.
+        MatchReplayer rp;
+        rp.begin();
+        rp.set_time(1); rp.add(10, 'S', 1'000'000, 100);
+        rp.set_time(2); rp.remove(10);
+        rp.set_time(3); rp.add(20, 'S', 1'000'000, 100);
+        rp.set_time(4); rp.add(10, 'S', 1'000'000, 100);
+        rp.set_time(5); rp.execute(10, 100, false);
+        const auto& s = rp.stats();
+        CHECK(s.not_first == 1 && s.agreed == 0, "reported as not first in our queue");
+        CHECK(s.lowest_ref == 1 && s.late_adds == 1, "but it has the lowest order number");
+        CHECK(rp.disagreements().size() == 1 && rp.disagreements()[0].traded_info.first_seen == 1 &&
+              rp.disagreements()[0].traded_info.removed_at == 2, "with its earlier history");
+        CHECK(rp.mismatched_levels() == 0, "books still aligned");
     }
     {   // The check must be able to fail: an exchange without time priority.
         MatchReplayer rp;
