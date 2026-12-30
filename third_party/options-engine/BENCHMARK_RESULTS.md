@@ -271,7 +271,8 @@ opposite of what the old hash did.
 
 See `docs/linux-tuning.md` for the full setup:
 `isolcpus`, `nohz_full`, `SCHED_FIFO` priority 50, RCU offload,
-interrupt affinity — reduces p99.9 from 238ns to ~60–80ns on isolated cores.
+interrupt affinity. No isolated-core run has been recorded yet, so no
+improvement is claimed here.
 
 ---
 
