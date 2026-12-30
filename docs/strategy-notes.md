@@ -4,8 +4,8 @@ This repo is primarily **infrastructure**. `include/hft/market_maker.hpp` /
 `tools/run_market_maker_demo.cpp` / `tests/test_market_maker.cpp` are a small,
 honestly-scoped addition on top of it — a real, tested inventory-aware market
 maker consuming this pipeline's own `ExecutionReport`s, not a mock. The notes
-below are the reasoning it's built from, so a quant-dev interviewer has
-something to probe beyond plumbing, and something real to point questions at.
+below are the reasoning it's built from. [mm-study.md](mm-study.md) measures a
+passive maker on a real NASDAQ day.
 
 ## What actually exists now vs. what's still just reasoning
 
@@ -15,8 +15,9 @@ something to probe beyond plumbing, and something real to point questions at.
 | Correct fill-side attribution (aggressor vs. passive) | **Real, tested** — see market_maker.hpp's header comment on why `ExecutionReport::side` can't be used directly |
 | Avellaneda-Stoikov-style inventory skew | **Real, tested** — quote direction verified both long and short |
 | Position limit enforcement | **Real, tested** — both in isolation and end-to-end against the live pipeline |
-| Calibrated \(\sigma, k, \gamma\) from real data | Not done — config constants are illustrative |
-| A live alpha signal / adverse-selection model | Not done |
+| Calibrated \(\sigma, k, \gamma\) from real data | Only \(\sigma\), see below; the rest are chosen constants |
+| Adverse selection measured on real order flow | Tested code, one real day: [mm-study.md](mm-study.md) |
+| A live alpha signal | Not done |
 | A proper backtest (Sharpe, drawdown, etc.) | Not done |
 
 ## Objects from the stack
@@ -107,21 +108,3 @@ market_maker.hpp for exactly what's simplified and why.
   profitable against a real market. Do not read it as an alpha claim —
   this remains true even with real sigma feeding one config constant;
   the order flow being matched against is still synthetic.
-
-## What to say in interview
-
-> The integration proves correct, measured plumbing. On top of it,
-> MarketMaker is a real, tested component: correct average-cost P&L,
-> correct fill-side attribution (including the passive-fill case that's
-> easy to get backwards), a working inventory skew, and an enforced
-> position limit — verified both in isolated unit tests and end-to-end
-> against the live matching engine, including a real data race I found
-> and fixed while wiring it up. The inventory-skew coefficient is
-> calibrated from real market data — measured realized volatility from
-> Binance, not a guessed constant — and I caught a real unit-scaling bug
-> in that calibration script before it shipped (naively applying BTC's
-> own price level would have produced a nonsensical multi-thousand-
-> dollar skew). It is still not a trading strategy with alpha; I won't
-> pretend a synthetic fill log is a Sharpe number, and gamma, k, and the
-> model's time-horizon term remain unmodeled. Building a real backtest
-> against real data is a separate, larger piece of work.
