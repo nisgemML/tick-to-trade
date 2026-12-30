@@ -143,7 +143,7 @@ ENGINE_START_NS=34200000000000 scripts/real_day_check.sh ~/itch/01302020.NASDAQ_
 
 **And on a main-venue day: NASDAQ, 2020-01-30** (`01302020.NASDAQ_ITCH50.gz`, **423,285,709 messages**). For AAPL, MSFT and TSLA at 25/50/75/90% of the day, the engine's full book equals the independent reference at **all 12 cut points: 52,745 price levels compared, 0 mismatched, 12.8M messages through the real matching engine**. Books here are around 3,700-5,100 price levels deep per cut point, against BX's 14-35. The engine starts from a reference snapshot at 09:30 (`ENGINE_START_NS`), because a main-venue pre-open book is legitimately crossed. Table in BENCHMARK_RESULTS.md.
 
-What that does **not** show: **every run has 0 fills**, because a replay rebuilds the book from NASDAQ's own messages. So this validates book maintenance at real depth, not crossing (that is the conservation test's job). None of the main-venue books reached the 65,536-order capacity at these cut points, so the overflow path is still validated only synthetically (BUGS_FOUND.md #17). Levels are compared on price, quantity and order count, **not FIFO order within a level** (the engine tracks queue priority; the reference does not). Partial cancels are rare in this file, so that path is exercised but thinly. BUGS_FOUND.md #15-17 are what the preparation turned up; the real run itself found no new bug.
+What that does **not** show: **every run has 0 fills**, because a replay rebuilds the book from NASDAQ's own messages. So this validates book maintenance at real depth, not crossing. Matching is checked separately, in "Testing matching against NASDAQ" below. None of the main-venue books reached the 65,536-order capacity at these cut points, so the overflow path is still validated only synthetically (BUGS_FOUND.md #17). Levels are compared on price, quantity and order count, **not FIFO order within a level** (the engine tracks queue priority; the reference does not). Partial cancels are rare in this file, so that path is exercised but thinly. BUGS_FOUND.md #15-17 are what the preparation turned up; the real run itself found no new bug.
 
 ## Tests
 
@@ -177,6 +177,22 @@ resting order, at the same price and quantity, that NASDAQ reported:
 gzip -dc 01302020.NASDAQ_ITCH50.gz |
     ./build/replay_itch50_match - AAPL --start-ns 34230000000000 --stop-ns 57540000000000
 ```
+
+On NASDAQ's main venue, 2020-01-30, from 09:30:30 to 15:59:00, the engine chose
+the same resting order as NASDAQ for **212,828 of 213,331 executions (99.76%)**:
+
+| Symbol | Executions | Same resting order |
+|--------|-----------:|-------------------:|
+| AAPL | 50,953 | 50,953 (100%) |
+| MSFT | 80,087 | 80,087 (100%) |
+| TSLA | 82,291 | 81,788 (99.39%) |
+
+A Nasdaq BX day agrees on all 8,740 for AAPL and SPY. The 503 TSLA differences
+have one cause. Some orders appear in the feed later than orders with higher
+order numbers, and NASDAQ still trades them first. The engine ranks by arrival
+in the feed, so it puts them last. In all 213,331 executions, NASDAQ traded the
+lowest order number resting at that price. Details are in
+[BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md).
 
 `--explain N` prints N disagreements and what they have in common.
 
