@@ -8,6 +8,16 @@ composed into one measurable, failure-aware pipeline. A second pipeline runs
 the feed and an inventory-aware market maker on separate threads, both sending
 to one engine.
 
+**In 30 seconds**
+- **Checked against NASDAQ:** on a real main-venue day (2020-01-30, 423M
+  messages), the engine trades the same resting order as NASDAQ on **99.76% of
+  213,331 executions** in AAPL, MSFT and TSLA. All 503 differences have one
+  identified cause. See
+  [Testing matching against NASDAQ](#testing-matching-against-nasdaq).
+- **Two senders, one engine:** with the feed busy, a queue per sender cuts the
+  median urgent-cancel delay from 138 µs to 0.3 µs against one shared queue.
+- **25 issues found and documented,** each with how it was caught.
+
 | Layer | Component | Location |
 |-------|-----------|----------|
 | Matching / LOB | SoA engine, differential testing vs. an independent reference model | `third_party/options-engine` |
