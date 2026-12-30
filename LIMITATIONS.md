@@ -40,6 +40,11 @@
 - It requotes after any fill it sees, not on a price or queue-position signal.
 - Expects at least one core each for the feed, engine and strategy threads. The engine spins when idle, so on one core it still gives correct results but runs very slowly.
 
+## Market-making study (`mm_study`)
+
+- It is a replay, not a backtest: history does not react to our quotes, and a trade that fills us also fills the order it really filled. Fills are therefore too generous.
+- One day, three large stocks, no fees or rebates, no hidden orders, and a fixed reaction time. See [docs/mm-study.md](docs/mm-study.md).
+
 ## Matching replay (`replay_itch50_match`)
 
 - `C` executions (at a price other than the displayed one, such as in a cross) are counted but not checked.

@@ -16,6 +16,10 @@ to one engine.
   [Testing matching against NASDAQ](#testing-matching-against-nasdaq).
 - **Two senders, one engine:** with the feed busy, a queue per sender cuts the
   median urgent-cancel delay from 138 µs to 0.3 µs against one shared queue.
+- **Market-making study on the same day:** a passive maker lost more to adverse
+  selection than it earned in spread on AAPL and MSFT. Predictions were committed
+  first, and one was right for the wrong reason. See
+  [docs/mm-study.md](docs/mm-study.md).
 - **25 issues found and documented,** each with how it was caught.
 
 | Layer | Component | Location |
@@ -117,8 +121,7 @@ so a broken vendored snapshot fails CI here too, not just quietly ships.
 
 Specialized repos prove **depth**. This one also answers whether you can
 **compose** systems without losing correctness, back-pressure discipline,
-or measurement honesty — and whether you can put something *quantitative*
-on top of solid infrastructure, not just more plumbing.
+or measurement honesty.
 
 1. Real matching engine (not a toy book)
 2. Explicit queue-full behaviour: inbound rejects and counts; outbound makes the engine wait, so no fill report is lost
@@ -165,6 +168,8 @@ What that does **not** show: **every run has 0 fills**, because a replay rebuild
 | `no_lost_fills` | 500,000 events, enough to overflow the outbound queue: every match reaches the drain thread, including when `stop()` runs with a backlog (BUGS_FOUND.md #21) |
 | `ingress` | Both ingress designs, 2 and 4 senders, capacities down to 8: exactly-once delivery, per-sender order, bounded backlog |
 | `itch50_match_replay` | Executions replayed as incoming orders: the engine must trade the same resting orders as an independent model of an exchange, and must be reported as disagreeing with one that has no time priority |
+| `mm_study` | The study's fills equal the matching engine's on 5,700 random fills; P&L parts add up exactly; worked examples for delay, skew and limits |
+| `mm_study_smoke` | The study tool runs on a synthetic ITCH file and its internal checks pass |
 | `itch50_strategy_smoke` | The market maker quoting into a replayed ITCH book: no fill lost, position limit held |
 | `strategy_pipeline` | Feed and maker on separate threads: no fill lost, position limit never exceeded, and the maker's position equals one derived independently from the engine's book. Includes an ingress that delays cancels on purpose, and a stalled log that must not stop quoting |
 | `feed_adapter` | ITCH A/X/E/U/D -> MarketDataMsg via the real GapBuffer: partial cancel and execution become remaining-size modifies, replace becomes cancel + new with inherited side, unknown refs are counted (BUGS_FOUND.md #16) |
@@ -210,6 +215,19 @@ lowest order number resting at that price. Details are in
 against that book from its own thread. It is not a backtest: history does not
 react to the maker's quotes, so it prints no P&L.
 
+## Does a passive market maker keep the spread it earns?
+
+[docs/mm-study.md](docs/mm-study.md) replays a maker against the same real
+NASDAQ day, using NASDAQ's own executions to decide when it is filled. It splits
+the P&L into spread earned, adverse selection and inventory carry, with and
+without inventory skew, at four reaction times. Rules and predictions were
+committed before the first run.
+
+**It mostly did not.** On AAPL and MSFT, within one second the price moved against
+the maker by at least 1.4 times the spread it earned. Inventory skew cut the swings in
+half-hour P&L by 60 to 86%. Reacting in 1 ms instead of 10 us cost 0.15 to 3 cents
+a share. It is one day, and history does not react to the maker's quotes.
+
 ## Twenty-five issues found composing this stack
 
 Found by building, running and sanitizing the integration. Most were
@@ -245,6 +263,7 @@ tick-to-trade/
 │   ├── itch50_match_replay.hpp # replays real executions to test matching
 │   ├── ingress.hpp           # two senders into one engine: lanes or MPSC
 │   ├── strategy_pipeline.hpp # feed + market maker on separate threads
+│   ├── mm_study.hpp          # a maker replayed against a real NASDAQ day
 │   ├── market_maker.hpp      # inventory-aware quoting, P&L, position limits
 │   └── check.hpp             # NDEBUG-independent test assertions
 ├── tools/
@@ -252,8 +271,8 @@ tick-to-trade/
 │   ├── run_feed_pipeline.cpp
 │   └── run_market_maker_demo.cpp
 ├── bench/{bench_pipeline,bench_tick_to_trade}.cpp
-├── tests/                    # 15 ctest suites + 1 CI-only negative test
-├── docs/{design,strategy-notes}.md
+├── tests/                    # 17 ctest suites + 1 CI-only negative test
+├── docs/{design,strategy-notes,mm-study,mm-study-predictions}.md
 ├── BUGS_FOUND.md
 ├── BENCHMARK_RESULTS.md
 └── LIMITATIONS.md
@@ -265,4 +284,4 @@ tick-to-trade/
 Avellaneda-Stoikov reasoning `market_maker.hpp` is built from, and is
 explicit about the line between what's real (correct mechanics, tested
 against a live matching engine) and what isn't (no calibrated
-parameters, no live alpha signal, no backtest against real data).
+risk parameters, no live alpha signal, no claim of profit).

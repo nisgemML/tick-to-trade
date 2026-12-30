@@ -150,6 +150,13 @@ target_link_libraries(replay_itch50_strategy PRIVATE hft_iface)
 add_test(NAME itch50_strategy_smoke COMMAND replay_itch50_strategy
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/synth_day.itch SYNA)
 set_tests_properties(itch50_strategy_smoke PROPERTIES TIMEOUT 60)
+add_executable(mm_study tools/mm_study.cpp)
+target_link_libraries(mm_study PRIVATE hft_iface)
+add_test(NAME mm_study_smoke COMMAND mm_study
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/synth_day.itch SYNA)
+add_executable(test_mm_study tests/test_mm_study.cpp)
+target_link_libraries(test_mm_study PRIVATE hft_iface)
+add_test(NAME mm_study COMMAND test_mm_study)
 add_executable(test_itch50_match_replay tests/test_itch50_match_replay.cpp)
 target_link_libraries(test_itch50_match_replay PRIVATE hft_iface)
 add_test(NAME itch50_match_replay COMMAND test_itch50_match_replay)
