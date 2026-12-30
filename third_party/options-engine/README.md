@@ -275,10 +275,8 @@ p99.9 is scheduler jitter from the container. See
 [docs/linux-tuning.md](docs/linux-tuning.md) for the isolated-core setup;
 the table will be replaced by an isolated run when one is recorded.
 
-Note: this is `bench_replay.cpp`'s full order-flow-replay submit path, not
-the same measurement as `PROFILING.md`'s isolated SPSC-only push benchmark
-(32ns, from `bench_latency.cpp`) — different code paths, both real, not
-directly comparable. See `PROFILING.md` §1 for that distinction spelled out.
+This is the cost of a push while the engine is busy. `PROFILING.md` §1 has add,
+cancel, trade and order-to-fill latencies from `bench_latency`.
 
 ### AVX2 vs scalar `find_level` — N=128 price levels, 5M iterations
 
@@ -302,7 +300,7 @@ Before bug #16's fix, cancel cost was 62 µs at 1,000 live orders and
 
 (An earlier "hot path cost breakdown" table listed per-component figures,
 including a pool allocator the engine doesn't use and an SPSC figure that
-conflicted with the measured 32 ns above, with no benchmark behind them.
+conflicted with the measured one, with no benchmark behind them.
 It has been removed.)
 
 ---
@@ -397,7 +395,7 @@ out = buffer_[rp];
 ```
 
 Two atomic variables, no mutex, no CAS, no ABA. Producer and consumer heads
-on **separate 64-byte cache lines** — no false sharing. SPSC enqueue: **32 ns** p50 (`PROFILING.md`).
+on **separate 64-byte cache lines** — no false sharing. Push cost is in `PROFILING.md`.
 
 ### Order slots — fixed pool with a free list
 
