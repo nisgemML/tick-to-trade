@@ -16,6 +16,10 @@ to one engine.
   [Testing matching against NASDAQ](#testing-matching-against-nasdaq).
 - **Two senders, one engine:** with the feed busy, a queue per sender cuts the
   median urgent-cancel delay from 138 µs to 0.3 µs against one shared queue.
+- **Market-making study on the same day:** a passive maker lost more to adverse
+  selection than it earned in spread on AAPL and MSFT. Predictions were committed
+  first, and one was right for the wrong reason. See
+  [docs/mm-study.md](docs/mm-study.md).
 - **25 issues found and documented,** each with how it was caught.
 
 | Layer | Component | Location |
@@ -216,8 +220,13 @@ react to the maker's quotes, so it prints no P&L.
 [docs/mm-study.md](docs/mm-study.md) replays a maker against the same real
 NASDAQ day, using NASDAQ's own executions to decide when it is filled. It splits
 the P&L into spread earned, adverse selection and inventory carry, with and
-without inventory skew, at four reaction times. Rules and predictions are
+without inventory skew, at four reaction times. Rules and predictions were
 committed before the first run.
+
+**It mostly did not.** On AAPL and MSFT, within one second the price moved against
+the maker by at least 1.4 times the spread it earned. Inventory skew cut the swings in
+half-hour P&L by 60 to 86%. Reacting in 1 ms instead of 10 us cost 0.15 to 3 cents
+a share. It is one day, and history does not react to the maker's quotes.
 
 ## Twenty-five issues found composing this stack
 
@@ -263,7 +272,7 @@ tick-to-trade/
 │   └── run_market_maker_demo.cpp
 ├── bench/{bench_pipeline,bench_tick_to_trade}.cpp
 ├── tests/                    # 17 ctest suites + 1 CI-only negative test
-├── docs/{design,strategy-notes,mm-study}.md
+├── docs/{design,strategy-notes,mm-study,mm-study-predictions}.md
 ├── BUGS_FOUND.md
 ├── BENCHMARK_RESULTS.md
 └── LIMITATIONS.md
