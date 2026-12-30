@@ -129,7 +129,7 @@ gzip -dc 01302020.NASDAQ_ITCH50.gz | ./build/replay_itch50 - --symbol AAPL --no-
 gzip -dc 01302020.NASDAQ_ITCH50.gz | ./build/replay_itch50 - --symbol AAPL --engine-start-ns 34230000000000 --json
 ```
 
-Exit codes: `0` engine book matches the reference, `1` it disagrees, `2` usage/IO, `3` symbol not found, `4` the symbol's book exceeded the engine's fixed 65,536-order capacity (use `--no-engine`, or a less active symbol). The pre-open book on a real day is legitimately crossed until the opening cross runs, which is why `--engine-start-ns` exists.
+Exit codes: `0` engine book matches the reference, `1` it disagrees, `2` usage/IO, `3` symbol not found, `4` the symbol's book exceeded the engine's fixed capacity of 65,536 orders or 8,192 price levels per side (use `--no-engine`, or a less active symbol). The pre-open book on a real day is legitimately crossed until the opening cross runs, which is why `--engine-start-ns` exists.
 
 **Reproduce on any real file** (compares the engine's *full* book, every level's price, quantity and order count, with the reference at 25/50/75/90% of the day):
 
@@ -178,11 +178,13 @@ gzip -dc 01302020.NASDAQ_ITCH50.gz |
     ./build/replay_itch50_match - AAPL --start-ns 34230000000000 --stop-ns 57540000000000
 ```
 
+`--explain N` prints N disagreements and what they have in common.
+
 `replay_itch50_strategy` takes the same arguments and runs the market maker
 against that book from its own thread. It is not a backtest: history does not
 react to the maker's quotes, so it prints no P&L.
 
-## Twenty-four issues found composing this stack
+## Twenty-five issues found composing this stack
 
 Found by building, running and sanitizing the integration. Most were
 invisible until the pieces were wired together, and one appeared only on

@@ -19,8 +19,16 @@
 #include "core/order_book.hpp"
 #include "hft/itch50.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <map>
 #include <memory>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace hft::itch50 {
@@ -53,6 +61,32 @@ struct MatchStats {
     uint64_t unexpected      = 0;   // trades caused by an add: the book was crossed
     uint64_t unknown_ref     = 0;
     uint64_t rejected_adds   = 0;   // capacity: results after this are not meaningful
+    uint64_t first_reject_ns = 0;
+    uint64_t lowest_ref      = 0;   // NASDAQ traded the lowest order number resting at that price
+    uint64_t late_adds       = 0;   // orders displayed after an order with a higher number
+    // Largest reference book seen, to compare with the engine's fixed limits.
+    std::size_t peak_bid_levels = 0, peak_ask_levels = 0, peak_orders = 0;
+};
+
+// An order's history, kept so a disagreement can be explained.
+struct OrderInfo {
+    char     side   = 0;
+    uint32_t price  = 0;
+    uint64_t since  = 0;     // when it joined the queue at this price
+    char     origin = 0;     // 'A', 'F' (attributed) or 'U' (replacement)
+    uint64_t prev   = 0;     // for 'U': the order it replaced
+    uint32_t prev_price = 0, prev_qty = 0, qty = 0;
+    uint64_t first_seen = 0;   // first time this order number was ever displayed
+    uint64_t removed_at = 0;   // if it was displayed before: when it was last taken off
+    uint32_t removed_price = 0;
+};
+
+// One execution where NASDAQ traded an order that was not first in our queue.
+struct Disagreement {
+    uint64_t  time = 0, traded = 0, ahead = 0;
+    uint32_t  shares = 0, ahead_qty = 0;
+    bool      same_order = false;   // right order, but we hold fewer shares than traded
+    OrderInfo traded_info{}, ahead_info{};
 };
 
 class MatchReplayer {
@@ -71,9 +105,20 @@ public:
         for (const auto& m : tr_.snapshot()) apply(m);
     }
 
-    void add(uint64_t ref, char side, uint32_t price, uint32_t shares) {
+    void set_time(uint64_t ns) { now_ = ns; }
+
+    void add(uint64_t ref, char side, uint32_t price, uint32_t shares, char origin = 'A') {
         ref_.add(ref, side, price, shares);
-        info_[ref] = {side, price};
+        OrderInfo in{side, price, now_, origin, 0, 0, 0, shares};
+        if (auto g = gone_.find(ref); g != gone_.end()) {
+            in.first_seen = g->second.first_seen; in.removed_at = g->second.removed_at;
+            in.removed_price = g->second.price;
+        } else in.first_seen = now_;
+        info_[ref] = in;
+        queue_[{side, price}].insert(ref);
+        if (ref < max_ref_) { ++stats_.late_adds; ++late_at_[now_]; }
+        max_ref_ = std::max(max_ref_, ref);
+        track_peak();
         send(tr_.on_add(ref, side, price, shares));
     }
     void execute(uint64_t ref, uint32_t shares, bool other_price) {
@@ -81,15 +126,50 @@ public:
         const auto out = tr_.on_reduce(ref, shares, true);
         const auto it  = info_.find(ref);
         if (it == info_.end()) { ++stats_.unknown_ref; return; }
+        const auto& q = queue_[{it->second.side, it->second.price}];
+        const bool lowest = !q.empty() && *q.begin() == ref;
+        const bool done   = out.n == 1 && out.msgs[0].msg_type == engine::MarketDataMsg::Type::CancelOrder;
+        if (live_ && !other_price && lowest) ++stats_.lowest_ref;
+        check(ref, shares, other_price, out, it->second);
+        if (done) leave(ref);
+    }
+    void cancel(uint64_t ref, uint32_t shares) {
+        ref_.reduce(ref, shares);
+        const auto out = tr_.on_reduce(ref, shares, false);
+        send(out);
+        if (out.n == 1 && out.msgs[0].msg_type == engine::MarketDataMsg::Type::CancelOrder) leave(ref);
+    }
+    void remove(uint64_t ref) { ref_.remove(ref); send(tr_.on_delete(ref)); leave(ref); }
+    void replace(uint64_t orig, uint64_t nref, uint32_t shares, uint32_t price) {
+        const auto it = info_.find(orig);
+        if (it == info_.end()) { ++stats_.unknown_ref; return; }
+        const OrderInfo old = it->second;
+        leave(orig);
+        info_[nref] = {old.side, price, now_, 'U', orig, old.price, old.qty, shares, now_, 0, 0};
+        queue_[{old.side, price}].insert(nref);
+        max_ref_ = std::max(max_ref_, nref);
+        ref_.replace(orig, nref, shares, price);
+        send(tr_.on_replace(orig, nref, shares, price));
+        track_peak();
+    }
+
+private:
+    void check(uint64_t ref, uint32_t shares, bool other_price, const Translator::Out& out, const OrderInfo& info) {
         if (!live_) return;
         if (other_price) { ++stats_.other_price; send(out); return; }
         ++stats_.executions;
 
-        const auto [side, price] = it->second;
+        const char side = info.side;
+        const uint32_t price = info.price;
         const auto front = book_->front_order(side == 'B' ? engine::Side::Buy : engine::Side::Sell);
         const engine::Price px = engine::Price(price) * 100;
         if (front.price != px)                          { ++stats_.not_best_price; send(out); return; }
-        if (front.id != ref || front.qty < shares)      { ++stats_.not_first;      send(out); return; }
+        if (front.id != ref || front.qty < shares)      {
+            ++stats_.not_first;
+            note(ref, shares, front);
+            send(out);
+            return;
+        }
 
         fills_.clear();
         apply(aggressor_for(next_id_++, sym_, side, price, shares));
@@ -98,18 +178,8 @@ public:
         else ++stats_.wrong_fill;
         fills_.clear();
     }
-    void cancel(uint64_t ref, uint32_t shares) { ref_.reduce(ref, shares); send(tr_.on_reduce(ref, shares, false)); }
-    void remove(uint64_t ref)                  { ref_.remove(ref); send(tr_.on_delete(ref)); info_.erase(ref); }
-    void replace(uint64_t orig, uint64_t nref, uint32_t shares, uint32_t price) {
-        const auto it = info_.find(orig);
-        if (it == info_.end()) { ++stats_.unknown_ref; return; }
-        const char side = it->second.side;
-        info_.erase(it);
-        info_[nref] = {side, price};
-        ref_.replace(orig, nref, shares, price);
-        send(tr_.on_replace(orig, nref, shares, price));
-    }
 
+public:
     // Price levels (price, quantity, order count) that differ from the
     // reference book. 0 means the two books are identical.
     [[nodiscard]] std::size_t mismatched_levels(std::size_t* compared = nullptr) const {
@@ -131,9 +201,36 @@ public:
     [[nodiscard]] const MatchStats& stats() const { return stats_; }
     [[nodiscard]] const RefBook&    reference() const { return ref_; }
     [[nodiscard]] bool              live() const { return live_; }
+    [[nodiscard]] const std::vector<Disagreement>& disagreements() const { return notes_; }
+    // How many late_adds arrived at each instant.
+    [[nodiscard]] const std::map<uint64_t, uint64_t>& late_add_times() const { return late_at_; }
 
 private:
-    struct Info { char side; uint32_t price; };
+    // Take an order off the book-keeping, remembering when and where it was.
+    void leave(uint64_t ref) {
+        const auto it = info_.find(ref);
+        if (it == info_.end()) return;
+        const auto q = queue_.find({it->second.side, it->second.price});
+        if (q != queue_.end()) { q->second.erase(ref); if (q->second.empty()) queue_.erase(q); }
+        it->second.removed_at = now_;
+        gone_[ref] = it->second;
+        info_.erase(it);
+    }
+    void track_peak() {
+        const Bbo b = ref_.bbo();
+        stats_.peak_bid_levels = std::max(stats_.peak_bid_levels, b.bid_levels);
+        stats_.peak_ask_levels = std::max(stats_.peak_ask_levels, b.ask_levels);
+        stats_.peak_orders     = std::max(stats_.peak_orders, b.orders);
+    }
+    void note(uint64_t ref, uint32_t shares, const engine::OrderBook::FrontOrder& front) {
+        Disagreement d;
+        d.time = now_; d.traded = ref; d.ahead = front.id;
+        d.shares = shares; d.ahead_qty = front.qty;
+        d.same_order = front.id == ref;
+        d.traded_info = info_[ref];
+        if (auto f = info_.find(front.id); f != info_.end()) d.ahead_info = f->second;
+        notes_.push_back(d);
+    }
     struct Sink {
         std::vector<engine::ExecutionReport>* out;
         void operator()(const engine::ExecutionReport& r) const { out->push_back(r); }
@@ -151,7 +248,9 @@ private:
         o.id = m.order_id; o.price = m.price; o.qty = o.qty_remaining = m.qty;
         o.symbol = m.symbol; o.side = m.side; o.type = m.order_type;
         const std::size_t before = fills_.size();
-        if (!book_->add_order(o)) ++stats_.rejected_adds;
+        if (!book_->add_order(o)) {
+            if (stats_.rejected_adds++ == 0) stats_.first_reject_ns = now_;
+        }
         if (m.order_type == engine::OrderType::Limit) {
             stats_.unexpected += fills_.size() - before;
             fills_.resize(before);
@@ -161,7 +260,13 @@ private:
     engine::SymbolId sym_;
     Translator       tr_;
     RefBook          ref_;
-    std::unordered_map<uint64_t, Info>   info_;
+    std::unordered_map<uint64_t, OrderInfo> info_;
+    std::unordered_map<uint64_t, OrderInfo> gone_;      // no longer displayed
+    std::map<std::pair<char, uint32_t>, std::set<uint64_t>> queue_;   // resting order numbers per price
+    std::map<uint64_t, uint64_t>         late_at_;
+    uint64_t                             max_ref_ = 0;
+    std::vector<Disagreement>            notes_;
+    uint64_t                             now_ = 0;
     std::vector<engine::ExecutionReport> fills_;
     Sink             sink_;
     std::unique_ptr<engine::OrderBook>   book_;

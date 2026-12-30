@@ -177,3 +177,10 @@ See:
 **Why nothing caught it earlier:** with the default sink on a developer machine, logging was fast enough to hide it. It took a different sink on CI's hardware.  
 **Fix:** a log thread fed by its own SPSC queue. `start()` also now returns only once the first quotes are in the market, so a short feed cannot finish before the maker begins.  
 **Test:** `strategy_pipeline` runs with a log sink that is completely stalled and requires the maker to keep reacting to fills.
+
+### 25. The engine's book was too small for a real AAPL day
+**Symptom:** `replay_itch50_match` on NASDAQ 2020-01-30 agreed with 98.09% of AAPL executions, against 100% for MSFT, and the engine refused 11,006 orders.  
+**Root cause:** the book held 4,096 price levels per side. AAPL's bid side reached 4,232 at 15:45, and from then on orders at new prices were refused.  
+**Why nothing caught it earlier:** `replay_itch50` reported when a symbol exceeded the engine's order limit, but not its level limit, and the earlier AAPL runs compared books at three times of day that were all below it.  
+**Fix:** 8,192 levels per side, and `replay_itch50` now checks both limits. With enough levels, AAPL agrees on 50,953 of 50,953 executions.  
+**Test:** `itch50_replay_e2e` replays a book with too many levels and requires exit code 4. The engine's `test_order_book` builds and sweeps 5,000 levels on a side.

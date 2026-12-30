@@ -74,7 +74,7 @@ This test found five bugs, all now fixed:
    for the order; if the slot pool was full (`kMaxOrders` = 65,536), the
    function returned "rejected" but left the just-created, empty level
    sitting in the book — corrupting `best_quote()` and permanently
-   consuming one of the 4,096 level slots. Found only once the model was
+   consuming one of the fixed level slots. Found only once the model was
    made capacity-aware (previously it had no order cap, so it never ran
    long enough in the same process to hit this) and the fuzzer was run
    past 65,536 concurrently-resting orders — the 1M-event/seed default
