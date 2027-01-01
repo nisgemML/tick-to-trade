@@ -1,0 +1,90 @@
+Load test (tools/load_test.cpp), 2027-01-01, 01302020.NASDAQ_ITCH50.gz
+Intel(R) Core(TM) Ultra 7 155H
+g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0, Linux 6.18.33.2-microsoft-standard-WSL2, 8 CPUs
+WSL2: not isolated
+clock: tsc
+
+== 1. Each thread on its own core
+AAPL, 60.0 s of the feed from 34230.000 s after midnight
+feed: 1982340 messages for all symbols, 33039 a second on average
+      busiest 1 ms: 1021 messages, busiest 10 us: 152
+book: 32387 of them change the AAPL book
+pinned: feed 2, engine 4, strategy 6, log 0
+check: engine book against an independent one: 4953 price levels, 0 differ
+
+nanoseconds, median of 3 runs (max: largest of them)
+ speed                      samples       p50       p99      p99.9          max
+    1x book                   32387     10247    105942    1825683      5564240
+    1x book, from pickup      32387      1868     12869      34827      2009926
+    1x   notice               10185        32        74      12049       128305
+    1x   feed                 32387       448      4173      10295      2009429
+    1x   engine               32387      1026     11138      34083      1560112
+    1x   engine, working      32387       417      3699       7541       285372
+    1x trade                    450      3121     90257      98213       102873
+    2x book                   32387      8910     88210    1763144      6632294
+    2x book, from pickup      32387      1712     14546      42800      1824533
+    2x   notice               10045        32        70       9492        62983
+    2x   feed                 32387       398      3491       7103      1824226
+    2x   engine               32387       951     13819      40430      1148353
+    2x   engine, working      32387       362      3089       6629        58463
+    2x trade                    447      2821     52242      59639        87048
+    5x book                   32387      6500     59454     906016      5617168
+    5x book, from pickup      32387      1594     14446      22825      1049582
+    5x   notice                9755        32        69       6955        54460
+    5x   feed                 32387       241      2332       4144      1049689
+    5x   engine               32387      1004     14113      22026        84104
+    5x   engine, working      32387       331      1842       4522        46350
+    5x trade                    449      2350     74689      82527        90098
+   10x book                   32387      6171     58986     948609      1075394
+   10x book, from pickup      32387      1723     15291      30726      1044568
+   10x   notice                9292        32        69       6013        57003
+   10x   feed                 32387       181      2031       2887      1044501
+   10x   engine               32387      1214     15118      30431       421658
+   10x   engine, working      32387       311      1530       2906       417839
+   10x trade                    452      2060     70582      86888       126993
+   20x book                   32387      5496     52963     467626       699260
+   20x book, from pickup      32387      2227     14167      34484       669600
+   20x   notice                8295        32        68       4650        10231
+   20x   feed                 32387       154      1661       2611       669139
+   20x   engine               32387      1880     14000      32312       105798
+   20x   engine, working      32387       291      1415       2036        29232
+   20x trade                    458      1870     49477      66015       252362
+   50x book                   32387      4878    103916     307923       362115
+   50x book, from pickup      32387      1943     12837      22146       344227
+   50x   notice                6626        34        72       4203        25403
+   50x   feed                 32387       128      1414       2176       342928
+   50x   engine               32387      1678     12629      21512        77333
+   50x   engine, working      32387       281      1378       1907        13899
+   50x trade                    458      1881     68676     109125       217988
+  100x book                   32387      5046    140215     296727       332566
+  100x book, from pickup      32387      1887     14194      27490       305049
+  100x   notice                5239        34        73         90        18850
+  100x   feed                 32387       134      1258       1985       304586
+  100x   engine               32387      1655     14046      27028       104445
+  100x   engine, working      32387       167      1382       1655        52048
+  100x trade                    460      2261     82907     110887       270769
+
+== 2. The same, reading ahead in the input
+AAPL, 60.0 s of the feed from 34230.000 s after midnight
+feed: 1982340 messages for all symbols, 33039 a second on average
+      busiest 1 ms: 1021 messages, busiest 10 us: 152
+book: 32387 of them change the AAPL book
+pinned: feed 2, engine 4, strategy 6, log 0
+reading ahead in the input
+
+nanoseconds, median of 3 runs (max: largest of them)
+ speed                      samples       p50       p99      p99.9          max
+    1x book                   32387      9134     96330    1827338      6156151
+    1x book, from pickup      32387      1748     12427      41020      6156107
+    1x   notice               10205        32        71      14083       588820
+    1x   feed                 32387       413      3839      16059      1815100
+    1x   engine               32387       958     11624      35734      6154918
+    1x   engine, working      32387       360      3122       7205        58976
+    1x trade                    450      2943     83375      91214       166851
+   10x book                   32387     11081    479309    2272861     14353524
+   10x book, from pickup      32387      1906     52126     411079      7705479
+   10x   notice                8752        39        94      13518       286565
+   10x   feed                 32387       396      3125      14090      1251532
+   10x   engine               32387      1198     50861     407631      7702891
+   10x   engine, working      32387       383      3705      10489       375377
+   10x trade                    454      3106     68379     171488      3025953
