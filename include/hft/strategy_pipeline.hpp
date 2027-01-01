@@ -23,11 +23,17 @@
 //
 // 3. Logging has its own thread. On the strategy thread, a slow log sink would
 //    leave the maker reading old fills instead of quoting (BUGS_FOUND.md #24).
+//
+// Every quote also passes a RiskGate, which keeps its own position and open
+// orders (risk_gate.hpp). When the gate is killed, by kill() or by itself, the
+// strategy thread cancels its quotes and never quotes again. A quote already on
+// its way when kill() is called still goes out, and is cancelled right after.
 
 #include "core/matching_engine.hpp"
 #include "hft/ingress.hpp"
 #include "hft/log_sink.hpp"
 #include "hft/market_maker.hpp"
+#include "hft/risk_gate.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -47,6 +53,7 @@ struct StrategyPipelineConfig {
     std::string       log_path     = "strategy_fills.log";
     engine::Price     initial_mid  = engine::to_price(100.0);
     MarketMakerConfig maker{};
+    RiskLimits        risk{};
 };
 
 struct StrategyPipelineResult {
@@ -54,6 +61,7 @@ struct StrategyPipelineResult {
     uint64_t feed_rejected_full  = 0;
     uint64_t strategy_sent       = 0;
     uint64_t quotes_sent         = 0;
+    uint64_t quotes_refused      = 0;   // by the risk gate
     uint64_t cancels_sent        = 0;
     uint64_t engine_messages     = 0;
     uint64_t engine_matches      = 0;
@@ -63,6 +71,8 @@ struct StrategyPipelineResult {
     uint64_t log_waits           = 0;   // strategy had to wait for a full log queue
     int64_t  max_abs_position    = 0;
     engine::Price last_trade     = 0;
+    KillReason kill_reason       = KillReason::None;
+    int64_t  risk_position       = 0;   // the gate's own count
     MarketMakerStats maker{};
 };
 
@@ -84,14 +94,15 @@ public:
           ingress_(std::make_unique<Ingress>()),
           engine_(std::make_unique<engine::MatchingEngine>()),
           log_queue_(std::make_unique<LogQueue>()),
-          maker_(cfg_.symbol, cfg_.maker, /*account_id=*/999) {}
+          maker_(cfg_.symbol, cfg_.maker, /*account_id=*/999),
+          risk_(cfg_.risk, cfg_.initial_mid) {}
 
     ~StrategyPipeline() { stop(); }
     StrategyPipeline(const StrategyPipeline&)            = delete;
     StrategyPipeline& operator=(const StrategyPipeline&) = delete;
 
-    // Returns once the first quotes are in the market, so the feed cannot
-    // finish before the maker has begun.
+    // Returns once the first quotes are in the market (or refused), so the feed
+    // cannot finish before the maker has begun.
     bool start() {
         if (started_) return false;
         if (!engine_->register_symbol(cfg_.symbol)) return false;
@@ -122,6 +133,13 @@ public:
         return true;
     }
 
+    // Any thread: cancel our quotes and stop quoting for good.
+    void kill() noexcept { risk_.kill(KillReason::Manual); }
+
+    // True once a kill has taken full effect: no order of ours is in the market
+    // and every fill has been read.
+    [[nodiscard]] bool halted() const noexcept { return halted_.load(std::memory_order_acquire); }
+
     // Call after the feed thread has finished.
     void stop() {
         if (!started_ || stopped_) return;
@@ -142,6 +160,8 @@ public:
         result_.engine_messages = ingress_->completed(kFeed) + ingress_->completed(kStrategy);
         result_.engine_matches  = engine_->matches_generated();
         result_.reports_dropped = engine_->reports_dropped();
+        result_.kill_reason     = risk_.kill_reason();
+        result_.risk_position   = risk_.position();
         result_.maker           = maker_.stats();
     }
 
@@ -155,7 +175,7 @@ public:
     [[nodiscard]] const engine::OrderBook* book() const { return engine_->book_for(cfg_.symbol); }
 
 private:
-    enum class State { Quoting, Cancelling, Done };
+    enum class State { Quoting, Cancelling, Halted, Done };
     using LogQueue = engine::SPSCQueue<LogEntry, kLogDepth>;
 
     void strategy_loop() {
@@ -181,21 +201,30 @@ private:
                     state = State::Done;
                     quotes_pulled_.store(true, std::memory_order_release);
                 } else {
-                    send_quotes();
+                    if (risk_.killed()) {
+                        state = State::Halted;
+                        halted_.store(true, std::memory_order_release);
+                    } else {
+                        send_quotes();
+                        need_requote = false;
+                        state = State::Quoting;
+                    }
                     if (!first_quotes_sent_.load(std::memory_order_relaxed)) {
                         first_quotes_ = result_.strategy_sent;
                         first_quotes_sent_.store(true, std::memory_order_release);
                     }
-                    need_requote = false;
-                    state = State::Quoting;
                 }
+            }
+            if (state == State::Halted && stop_quoting_.load(std::memory_order_acquire)) {
+                state = State::Done;
+                quotes_pulled_.store(true, std::memory_order_release);
             }
 
             const uint64_t n = read_reports();
             need_requote |= (n != 0);
 
             if (state == State::Quoting &&
-                (need_requote || stop_quoting_.load(std::memory_order_acquire))) {
+                (need_requote || risk_.killed() || stop_quoting_.load(std::memory_order_acquire))) {
                 send_cancels();
                 cancelled_upto = result_.strategy_sent;
                 state = State::Cancelling;
@@ -216,6 +245,11 @@ private:
             ++result_.reports_received;
             result_.last_trade = rpt.exec_price;
             maker_.on_fill(rpt);
+            // Ours or not is decided by the id alone, not by what the maker knows.
+            for (engine::OrderId id : {rpt.order_id, rpt.contra_order_id})
+                if (id >= kFirstQuoteId) risk_.on_fill(id, rpt.exec_price, rpt.exec_qty);
+            risk_.set_reference(rpt.exec_price);
+            if (risk_.position() != maker_.stats().position) risk_.kill(KillReason::PositionMismatch);
             result_.max_abs_position =
                 std::max<int64_t>(result_.max_abs_position, std::abs(maker_.stats().position));
             log(rpt);
@@ -239,6 +273,10 @@ private:
 
     engine::OrderId send_quote(engine::Side side, engine::Price px) {
         if (px == engine::PRICE_INVALID) return 0;
+        if (risk_.admit(next_id_, side, px, cfg_.maker.quote_qty, now_ns()) != RiskResult::Ok) {
+            ++result_.quotes_refused;
+            return 0;
+        }
         engine::MarketDataMsg m{};
         m.msg_type   = engine::MarketDataMsg::Type::NewOrder;
         m.order_type = engine::OrderType::Limit;
@@ -266,15 +304,21 @@ private:
     }
 
     void forget_quotes() {
-        maker_.forget_order(bid_id_);
-        maker_.forget_order(ask_id_);
+        for (engine::OrderId id : {bid_id_, ask_id_}) {
+            maker_.forget_order(id);
+            risk_.on_closed(id);
+        }
         bid_id_ = ask_id_ = 0;
+    }
+
+    static uint64_t now_ns() {
+        return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
     }
 
     void log(const engine::ExecutionReport& rpt) {
         LogEntry e{};
-        e.timestamp_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count());
+        e.timestamp_ns = now_ns();
         e.order_id   = rpt.order_id;
         e.price      = rpt.exec_price;
         e.qty        = rpt.exec_qty;
@@ -307,6 +351,7 @@ private:
     std::unique_ptr<LogQueue> log_queue_;
     Sink        sink_;
     MarketMaker maker_;
+    RiskGate    risk_;
     std::thread strategy_;
     std::thread logger_;
     bool started_ = false;
@@ -316,6 +361,7 @@ private:
     std::atomic<bool> engine_stopped_{false};
     std::atomic<bool> strategy_done_{false};
     std::atomic<bool> first_quotes_sent_{false};
+    std::atomic<bool> halted_{false};
     uint64_t          first_quotes_ = 0;   // published by first_quotes_sent_
 
     // Strategy thread only, until stop() has joined it.

@@ -30,6 +30,7 @@ to one engine.
 | Market data | MoldUDP64/ITCH decode, gap detection (incl. heartbeat-revealed tail loss), session/end-of-session handling, and **UDP re-request recovery** (`feed/retransmit_client.hpp`, BUGS_FOUND.md #20); real UDP multicast receive (`SO_TIMESTAMPING`) verified end-to-end on a local group, not just synthetic replay — see `tools/run_live_pipeline.cpp` and BUGS_FOUND.md #13 | `third_party/udp-multicast-receiver` |
 | Real-data replay | NASDAQ TotalView-ITCH 5.0 files (`replay_itch50`): spec-accurate parser, independent reference book, checked against a third-party ITCH implementation — see BUGS_FOUND.md #15-17 | `include/hft/itch50.hpp`, `tools/replay_itch50.cpp` |
 | Strategy | Inventory-aware market maker: correct P&L, skew, position limits. Runs live in `StrategyPipeline`, and single-threaded in `run_market_maker_demo` | `include/hft/market_maker.hpp` |
+| Pre-trade risk | Independent gate in front of every maker quote: size, notional, price collar, position, order rate, loss limit, kill switch | `include/hft/risk_gate.hpp` |
 | Allocation | GapBuffer's real ~6MB backing store NUMA-node-bound and explicitly hugepage-backed via `-DHFT_WITH_NUMA=ON` (needs libnuma); independently verified against the kernel, not trusted from return codes — see BUGS_FOUND.md #14 | `include/hft/numa_support.hpp`, `third_party/cpp26-alloc` |
 | Integration | Feed boundary, pipeline, benches, failure tests | `include/hft`, `tests`, `bench`, `tools` |
 
@@ -88,6 +89,24 @@ sending (it would deadlock with an engine waiting to report fills), logging has
 its own thread so a slow disk cannot stop quoting, and the strategy thread
 quotes only after its cancels are processed and every earlier fill is read, so
 the position limit is a hard limit.
+
+### Pre-trade risk and kill switch
+
+Every quote passes a `RiskGate` before it is sent. The gate shares no state with
+the strategy and keeps its own position and open orders, so a strategy bug does
+not disable it.
+
+- **Refuses an order** over the size, notional, price-collar, position or
+  order-rate limit. The position check assumes every open order fills.
+- **Stops for good** on `kill()` from any thread, a loss past the limit, a fill
+  on an order we never sent, a fill for more than an order had left, or a position
+  that differs from the strategy's. The strategy thread then cancels its quotes
+  and never quotes again.
+- **Never blocks a cancel.** Nothing may stop us from getting out.
+
+It uses integers only, with 128-bit products: in 64 bits, a price of 2^62 times a
+quantity of 4 wraps to 0 and would pass any notional limit. Its cost on a laptop
+is in [docs/risk-gate-bench.txt](docs/risk-gate-bench.txt).
 
 ## Quick start
 
@@ -172,6 +191,8 @@ What that does **not** show: **every run has 0 fills**, because a replay rebuild
 | `mm_study_smoke` | The study tool runs on a synthetic ITCH file and its internal checks pass |
 | `itch50_strategy_smoke` | The market maker quoting into a replayed ITCH book: no fill lost, position limit held |
 | `strategy_pipeline` | Feed and maker on separate threads: no fill lost, position limit never exceeded, and the maker's position equals one derived independently from the engine's book. Includes an ingress that delays cancels on purpose, and a stalled log that must not stop quoting |
+| `risk_gate` | Every limit at its exact edge, inputs that overflow 64 bits, and about 120,000 random orders checked against a simple second version |
+| `kill_switch` | Inside the running pipeline: a manual kill, a loss limit and a fill on an unknown order each pull the quotes, and nothing of ours is sent afterwards. Also works in a silent market |
 | `feed_adapter` | ITCH A/X/E/U/D -> MarketDataMsg via the real GapBuffer: partial cancel and execution become remaining-size modifies, replace becomes cancel + new with inherited side, unknown refs are counted (BUGS_FOUND.md #16) |
 | `gap_injection` | A real sequence gap is detected, held, and correctly reordered on fill |
 | `market_maker` | Exact round-trip P&L, orders filled in pieces, correct fill-side attribution (aggressor *and* passive), skew direction, position-limit enforcement |
@@ -265,13 +286,14 @@ tick-to-trade/
 │   ├── strategy_pipeline.hpp # feed + market maker on separate threads
 │   ├── mm_study.hpp          # a maker replayed against a real NASDAQ day
 │   ├── market_maker.hpp      # inventory-aware quoting, P&L, position limits
+│   ├── risk_gate.hpp         # pre-trade limits and kill switch
 │   └── check.hpp             # NDEBUG-independent test assertions
 ├── tools/
 │   ├── run_pipeline.cpp
 │   ├── run_feed_pipeline.cpp
 │   └── run_market_maker_demo.cpp
 ├── bench/{bench_pipeline,bench_tick_to_trade}.cpp
-├── tests/                    # 17 ctest suites + 1 CI-only negative test
+├── tests/                    # 19 ctest suites + 1 CI-only negative test
 ├── docs/{design,strategy-notes,mm-study,mm-study-predictions}.md
 ├── BUGS_FOUND.md
 ├── BENCHMARK_RESULTS.md

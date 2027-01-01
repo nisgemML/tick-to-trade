@@ -82,6 +82,8 @@ static void run(uint64_t n_events, int64_t limit) {
     CHECK(r.maker.fills > 0, "the maker actually traded");
     CHECK(r.maker.position == expected_position, "maker position agrees with the engine's book");
     CHECK(r.max_abs_position <= limit, "position limit was never exceeded");
+    CHECK(r.risk_position == r.maker.position, "the risk gate counted the same position on its own");
+    CHECK(r.kill_reason == hft::KillReason::None && r.quotes_refused == 0, "the gate stays out of the way");
 }
 
 // A log sink that blocks until the test releases it, like a stalled disk.

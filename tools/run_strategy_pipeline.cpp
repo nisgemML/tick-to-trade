@@ -19,6 +19,7 @@ static int run(uint64_t n, int64_t limit) {
     cfg.initial_mid          = fc.mid;
     cfg.maker.half_spread    = engine::to_price(0.004);
     cfg.maker.position_limit = limit;
+    cfg.risk.max_position    = limit;
     hft::StrategyPipeline<Ingress> pipe(cfg);
     if (!pipe.start()) { std::fprintf(stderr, "start failed\n"); return 1; }
 
@@ -40,6 +41,8 @@ static int run(uint64_t n, int64_t limit) {
                 (unsigned long long)(r.engine_matches - r.reports_received));
     std::printf("quotes, cancels  : %llu, %llu\n", (unsigned long long)r.quotes_sent,
                 (unsigned long long)r.cancels_sent);
+    std::printf("risk gate        : %llu quotes refused, kill: %s\n", (unsigned long long)r.quotes_refused,
+                hft::to_string(r.kill_reason));
     std::printf("maker fills      : %llu\n", (unsigned long long)r.maker.fills);
     std::printf("position         : %lld (largest %lld, limit %lld)\n", (long long)r.maker.position,
                 (long long)r.max_abs_position, (long long)limit);

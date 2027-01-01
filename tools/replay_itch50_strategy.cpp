@@ -46,7 +46,7 @@ int main(int argc, char** argv) {
         if (a == "--start-ns") start = std::strtoull(v, nullptr, 10);
         else if (a == "--stop-ns") stop = std::strtoull(v, nullptr, 10);
         else if (a == "--max-msgs") max_msgs = std::strtoull(v, nullptr, 10);
-        else if (a == "--limit") cfg.maker.position_limit = std::atoll(v);
+        else if (a == "--limit") cfg.maker.position_limit = cfg.risk.max_position = std::atoll(v);
         else if (a == "--half-spread") cfg.maker.half_spread = engine::to_price(std::atof(v));
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
     }
@@ -141,7 +141,8 @@ int main(int argc, char** argv) {
     const auto& r = pipe->result();
     auto U = [](uint64_t v) { return static_cast<unsigned long long>(v); };
     const bool ok = r.reports_dropped == 0 && r.reports_received == r.engine_matches &&
-                    r.log_failures == 0 && r.max_abs_position <= cfg.maker.position_limit;
+                    r.log_failures == 0 && r.max_abs_position <= cfg.maker.position_limit &&
+                    r.risk_position == r.maker.position && r.kill_reason == hft::KillReason::None;
     std::printf("symbol             : %s (%lld messages read)\n", argv[2], (long long)read);
     std::printf("engine messages    : %llu feed + %llu maker\n", U(r.feed_accepted), U(r.strategy_sent));
     std::printf("trades replayed    : %llu historical, %llu engine matches, %llu reports lost\n",

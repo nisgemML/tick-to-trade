@@ -40,6 +40,17 @@
 - It requotes after any fill it sees, not on a price or queue-position signal.
 - Expects at least one core each for the feed, engine and strategy threads. The engine spins when idle, so on one core it still gives correct results but runs very slowly.
 
+## Risk gate and kill switch
+
+- In use in `StrategyPipeline` only. `run_market_maker_demo` and the market-making study do not go through it.
+- One symbol and one strategy. There are no limits across symbols or accounts.
+- The price collar is measured from the last trade, the same price the maker quotes around. It catches a wrong spread, skew or price scale, but not a feed that is itself wrong.
+- A quote already on its way when `kill()` is called still goes out, and is cancelled right after. It can fill in between.
+- A kill cancels quotes. It does not trade out of the position that is left.
+- The position is not saved. After a restart the gate starts from zero, and nothing is reconciled with an exchange.
+- The comparison with the strategy's own position can only fire if there is another bug, so no test triggers it.
+- The default limits are examples, not a recommendation.
+
 ## Market-making study (`mm_study`)
 
 - It is a replay, not a backtest: history does not react to our quotes, and a trade that fills us also fills the order it really filled. Fills are therefore too generous.
