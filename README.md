@@ -20,9 +20,10 @@ to one engine.
   selection than it earned in spread on AAPL and MSFT. Predictions were committed
   first, and one was right for the wrong reason. See
   [docs/mm-study.md](docs/mm-study.md).
-- **Measured under real load:** 60 seconds of that day at its original timing and
-  faster. It showed the engine needing about 2 us a message on a book 5,000
-  levels deep, and led to a fix (BUGS_FOUND.md #26).
+- **Measured under real load:** 60 seconds of that day at up to 100 times its speed.
+  It exposed a slow path in the engine. Fixing it took the slowest 1% of messages,
+  in the queue and the book, from 2.1 ms to 14 us at 100x. See
+  [the load test](#how-does-it-behave-when-the-market-is-busy).
 - **26 issues found and documented,** each with how it was caught.
 
 | Layer | Component | Location |
@@ -255,16 +256,36 @@ output shows both.
 scripts/record_load_test.sh ~/itch/01302020.NASDAQ_ITCH50.gz AAPL   # about ten minutes
 ```
 
-The first runs ([docs/load-test-before.txt](docs/load-test-before.txt)) kept up
-even at 100 times the speed, but at 100x the 1,024-message queue to the engine
-filled up and took 2 ms to clear: about 2 us a message, against 50 ns in the
-engine's own benchmarks. They also ruled out two other suspects. Waiting threads
-notice a message within tens of nanoseconds, and pinning threads made no clear
-difference under WSL2. The engine turned out to read every price level when an
-order came at a new price (BUGS_FOUND.md #26).
+**It found a flaw.** At 100x the 1,024-message queue to the engine filled up and
+took 2 ms to clear: about 2 us a message, against 50 ns in the engine's own
+benchmarks. When an order came at a new price, the engine read every price level
+to learn that it was not there. The benchmarks used 200 levels; AAPL has about
+5,000. It now searches instead (BUGS_FOUND.md #26).
 
-Results since the fix: [docs/load-test.txt](docs/load-test.txt). What they leave out:
-[LIMITATIONS.md](LIMITATIONS.md).
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/load-test-dark.svg"><img alt="Slowest 1% of messages, in the queue and the order book, by playback speed. Before the fix 46 microseconds at 1x and 2.1 milliseconds at 100x. After it 11 and 14 microseconds." src="docs/load-test-light.svg" width="800"></picture>
+
+Core Ultra 7 155H laptop under WSL2, threads pinned but not isolated, p99, median
+of three runs. More from the same runs:
+
+| | Typical (p50) before | after | Slowest 1% (p99) before | after |
+|---|---:|---:|---:|---:|
+| Queue and book, 1x | 2.8 us | **1.0 us** | 46 us | **11 us** |
+| Queue and book, 100x | 7.6 us | **1.7 us** | 2,081 us | **14 us** |
+| From due to booked, 1x | 12.8 us | 10.2 us | 94 us | 106 us |
+| From due to booked, 100x | 12.4 us | **5.0 us** | 2,738 us | **140 us** |
+| Trade to the maker's next order, 1x | 2.5 us | 3.1 us | 79 us | 90 us |
+
+**What did not improve.** At the original speed most of the delay comes before a
+message reaches the engine: the feed thread is still busy with the burst in front
+of it. So the total barely moved, and neither did the time from a trade to the
+maker's next order. Three guesses about that remaining delay were tested and are
+not the answer: waiting threads notice a message within tens of nanoseconds,
+pinning threads made no clear difference, and reading ahead in the input did not
+help reliably.
+
+Full output: [before](docs/load-test-before.txt) (section 2), [after](docs/load-test.txt)
+(section 1). Only the waiting loop differs between them, and the first file shows
+that it does not matter. What is left out: [LIMITATIONS.md](LIMITATIONS.md).
 
 ## Does a passive market maker keep the spread it earns?
 

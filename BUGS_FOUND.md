@@ -199,3 +199,7 @@ notice a message (tens of ns, with PAUSE and without) ruled that out.
 
 **Fix, upstream in lob-engine (#25 there):** use the sort order. Add and cancel at a new price near
 the best, with 5,000 levels, went from 1,854 to 63 ns in `bench_deep_book` in a shared container.
+
+**Result on the real data:** at 100x the engine's queue no longer fills, and p99 for queue and book fell
+from 2,081 to 14 us. At 1x it fell from 46 to 11 us, but the total from when a message was due barely
+changed, because most of that delay comes before the engine (README, load test).
