@@ -1,0 +1,19 @@
+Cost of the risk gate (bench/bench_risk_gate.cpp), 2027-01-01
+Intel(R) Core(TM) Ultra 7 155H
+g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0, Linux 6.18.33.2-microsoft-standard-WSL2
+WSL2: pinned to CPU 2, not isolated
+
+empty loop                        0.44 ns (subtracted below)
+admit + partial fill + close     17.42 ns
+admit, refused on quantity        5.29 ns
+Median of 7 runs of 20 million, one thread, limits all on. An average cost, not a tail latency.
+
+empty loop                        0.34 ns (subtracted below)
+admit + partial fill + close     17.37 ns
+admit, refused on quantity        5.37 ns
+Median of 7 runs of 20 million, one thread, limits all on. An average cost, not a tail latency.
+
+empty loop                        0.34 ns (subtracted below)
+admit + partial fill + close     17.44 ns
+admit, refused on quantity        5.41 ns
+Median of 7 runs of 20 million, one thread, limits all on. An average cost, not a tail latency.
