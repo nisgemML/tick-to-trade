@@ -28,9 +28,11 @@ with tempfile.TemporaryDirectory() as d:
     expect("every message is measured", book[0] == pickup[0] == in_window > 5000, out)
     expect("counting from when it was due is never shorter", all(a >= b for a, b in zip(book[1:], pickup[1:])), out)
     expect("so are its parts", row(out, "  feed")[0] == row(out, "  engine")[0] == in_window >= row(out, "  notice")[0], out)
+    work, both = row(out, "  engine, working"), row(out, "  engine")
+    expect("the engine's work is not zero and not more than work and waiting", work[0] == in_window and 0 < work[1] <= both[1] + 200, out)
     expect("trades are measured", row(out, "trade")[0] > 100, out)
 
-    code, out = run(f, "SYNA", "--speeds", "2", "--runs", "3", "--no-pause")
+    code, out = run(f, "SYNA", "--speeds", "2", "--runs", "3", "--no-pause", "--prefetch")
     expect("several runs, waiting without PAUSE", code == 0 and out.count("x book ") == 1, out)
 
     code, out = run(f, "SYNA", "--speeds", "1", "--stall-us", "50000")

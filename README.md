@@ -20,7 +20,10 @@ to one engine.
   selection than it earned in spread on AAPL and MSFT. Predictions were committed
   first, and one was right for the wrong reason. See
   [docs/mm-study.md](docs/mm-study.md).
-- **25 issues found and documented,** each with how it was caught.
+- **Measured under real load:** 60 seconds of that day at its original timing and
+  faster. It showed the engine needing about 2 us a message on a book 5,000
+  levels deep, and led to a fix (BUGS_FOUND.md #26).
+- **26 issues found and documented,** each with how it was caught.
 
 | Layer | Component | Location |
 |-------|-----------|----------|
@@ -249,10 +252,18 @@ wait. Starting the clock when a message is picked up would hide that, so the
 output shows both.
 
 ```bash
-scripts/record_load_test.sh ~/itch/01302020.NASDAQ_ITCH50.gz AAPL   # about fifteen minutes
+scripts/record_load_test.sh ~/itch/01302020.NASDAQ_ITCH50.gz AAPL   # about ten minutes
 ```
 
-Results: [docs/load-test.txt](docs/load-test.txt). What they leave out:
+The first runs ([docs/load-test-before.txt](docs/load-test-before.txt)) kept up
+even at 100 times the speed, but at 100x the 1,024-message queue to the engine
+filled up and took 2 ms to clear: about 2 us a message, against 50 ns in the
+engine's own benchmarks. They also ruled out two other suspects. Waiting threads
+notice a message within tens of nanoseconds, and pinning threads made no clear
+difference under WSL2. The engine turned out to read every price level when an
+order came at a new price (BUGS_FOUND.md #26).
+
+Results since the fix: [docs/load-test.txt](docs/load-test.txt). What they leave out:
 [LIMITATIONS.md](LIMITATIONS.md).
 
 ## Does a passive market maker keep the spread it earns?
@@ -268,7 +279,7 @@ the maker by at least 1.4 times the spread it earned. Inventory skew cut the swi
 half-hour P&L by 60 to 86% at 10 us. Reacting in 1 ms instead of 10 us cost 0.15 to 3 cents
 a share. It is one day, and history does not react to the maker's quotes.
 
-## Twenty-five issues found composing this stack
+## Twenty-six issues found composing this stack
 
 Found by building, running and sanitizing the integration. Most were
 invisible until the pieces were wired together, and one appeared only on

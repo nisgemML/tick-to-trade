@@ -38,7 +38,8 @@ struct Schedule {
 // Times taken on the engine and strategy threads during a run. The memory is
 // written once beforehand, so the run does not take page faults on it.
 struct Recorder {
-    std::vector<uint64_t> engine_done;     // engine thread: n-th feed message finished
+    std::vector<uint64_t> engine_began;    // engine thread: n-th feed message taken
+    std::vector<uint64_t> engine_done;     // engine thread: ... and finished
     std::vector<uint64_t> orders_sent;     // strategy thread: each order message we sent
     struct Report { uint64_t seen, aggressor; };
     std::vector<Report>   reports;         // log thread: when the strategy saw each fill
@@ -46,7 +47,7 @@ struct Recorder {
     bool        overflow = false;
 
     explicit Recorder(std::size_t feed_messages, std::size_t others = std::size_t{1} << 21)
-        : engine_done(feed_messages, 1), orders_sent(others, 1), reports(others, Report{1, 1}) {}
+        : engine_began(feed_messages, 1), engine_done(feed_messages, 1), orders_sent(others, 1), reports(others, Report{1, 1}) {}
     void reset() { n_done = n_sent = n_reports = 0; overflow = false; }
 };
 
@@ -80,6 +81,7 @@ public:
         for (int i = 0; !found && i < extra_looks; ++i) found = Base::poll(out);
         if (!found) return false;
         feed_in_progress_ = out.order_id < kFirstQuoteId;
+        if (feed_in_progress_ && rec->n_done < rec->engine_began.size()) rec->engine_began[rec->n_done] = now_ns();
         return true;
     }
 private:

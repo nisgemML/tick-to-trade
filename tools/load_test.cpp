@@ -19,7 +19,7 @@
 // Where the time goes, for the same messages:
 //   notice  from due to pickup, only when the feed thread was idle and waiting
 //   feed    parse, translate and queue
-//   engine  queue and book
+//   engine  queue and book; "working" is without the wait in the queue
 //
 // Each row is the median over the runs, except max, which is the largest.
 //
@@ -31,6 +31,8 @@
 //               where the engine agrees with NASDAQ on every execution.
 // --no-pause    waiting loops do not execute PAUSE (the engine's, rarely). Under a
 //               hypervisor a long run of PAUSEs can hand the CPU to the host.
+// --prefetch    read a little ahead in the input. A network card can place packets
+//               in the cache; here they would come from main memory.
 // --stall-us N  stops the feed thread for N us halfway, to show that the test
 //               notices. Fails if the largest latency is below 90% of N us.
 //               (The first message due in the stall may belong to another symbol.)
@@ -115,12 +117,12 @@ struct Window {
 struct Options {
     std::vector<double> speeds{1, 2, 5, 10};
     int      runs = 1, cpus[4] = {-1, -1, -1, -1};   // feed, engine, strategy, log
-    bool     pinned = false, check_book = false;
+    bool     pinned = false, check_book = false, prefetch = false;
     uint64_t stall_ns = 0;
 };
 
 struct Result {
-    load::Percentiles book, pickup, trade, notice, feed, engine;
+    load::Percentiles book, pickup, trade, notice, feed, engine, working;
     std::size_t unanswered = 0;
     uint64_t    late_ns    = 0;       // how late the last message was finished
     uint64_t    feed_full  = 0;       // times the feed found its queue full
@@ -149,7 +151,7 @@ static Result run(const Window& w, load::Recorder& rec, const Options& opt, doub
 
     std::vector<uint64_t> due(w.ours, 1), picked(w.ours, 1), queued(w.ours, 1);
     std::vector<char>     waited(w.ours, 1);          // the feed thread was idle when it was due
-    std::vector<std::size_t> last(w.ours, 1);         // the last engine message each one became
+    std::vector<std::size_t> first(w.ours, 1), last(w.ours, 1);   // the engine messages each one became
     std::size_t sent = 0, snapshot = 0;
     uint64_t    full = 0;
     bool pinned = true;
@@ -175,6 +177,7 @@ static Result run(const Window& w, load::Recorder& rec, const Options& opt, doub
             const std::size_t n = be16(p);
             const uint8_t*    m = p + 2;
             p = m + n;
+            if (opt.prefetch) __builtin_prefetch(p + 512);
             Header h;
             (void)parse_header(m, n, h);
             uint64_t t = load::now_ns();
@@ -187,7 +190,7 @@ static Result run(const Window& w, load::Recorder& rec, const Options& opt, doub
             const std::size_t before = sent;
             feed.on_message(h, m, n, submit);
             if (sent == before) continue;
-            due[ours] = d; picked[ours] = t; last[ours] = sent - 1;
+            due[ours] = d; picked[ours] = t; first[ours] = before; last[ours] = sent - 1;
             queued[ours] = load::now_ns(); waited[ours] = idle;
             ++ours;
         }
@@ -197,7 +200,7 @@ static Result run(const Window& w, load::Recorder& rec, const Options& opt, doub
     // The engine's last poll() finds nothing, and stamps the last message.
 
     const auto& r = pipe->result();
-    std::vector<uint64_t> book(w.ours), pickup(w.ours), notice, feed_work(w.ours), engine_work(w.ours);
+    std::vector<uint64_t> book(w.ours), pickup(w.ours), notice, feed_work(w.ours), engine_work(w.ours), working(w.ours, 0);
     if (rec.n_done != sent || sent - snapshot != w.engine_messages ||
         rec.n_reports > rec.reports.size() || rec.n_sent > rec.orders_sent.size()) {
         std::fprintf(stderr, "INVALID RUN: %zu sent, %zu finished, %zu expected\n", sent - snapshot, rec.n_done, w.engine_messages);
@@ -210,6 +213,7 @@ static Result run(const Window& w, load::Recorder& rec, const Options& opt, doub
         feed_work[i] = queued[i] - picked[i];
         // The engine can finish before the feed thread has read the clock.
         engine_work[i] = rec.engine_done[last[i]] - std::min(rec.engine_done[last[i]], queued[i]);
+        for (std::size_t k = first[i]; k <= last[i]; ++k) working[i] += rec.engine_done[k] - rec.engine_began[k];
     }
     res.late_ns = book.back();
     std::unordered_map<uint64_t, uint64_t> due_by_order;
@@ -221,6 +225,7 @@ static Result run(const Window& w, load::Recorder& rec, const Options& opt, doub
     res.notice = load::percentiles(std::move(notice));
     res.feed   = load::percentiles(std::move(feed_work));
     res.engine = load::percentiles(std::move(engine_work));
+    res.working = load::percentiles(std::move(working));
     res.feed_full = full;
 
     std::vector<engine::PriceLevel> lv(engine::OrderBook::kMaxLevels);
@@ -260,6 +265,7 @@ int main(int argc, char** argv) {
     for (int i = 3; i < argc && !bad; ++i) {
         const std::string a = argv[i];
         if (a == "--check-book") { opt.check_book = true; continue; }
+        if (a == "--prefetch") { opt.prefetch = true; continue; }
         if (a == "--no-pause") { g_pause = false; load::TimedIngress::extra_looks = 1000; continue; }
         if (i + 1 >= argc) { bad = true; break; }
         const char* v = argv[++i];
@@ -277,7 +283,7 @@ int main(int argc, char** argv) {
     }
     if (bad || seconds <= 0 || opt.runs < 1) {
         std::fprintf(stderr, "usage: %s <file|-> SYMBOL [--start-ns T] [--seconds S] [--speeds 1,2,5] [--runs N]\n"
-                             "       [--cpus FEED,ENGINE,STRATEGY,LOG] [--check-book] [--no-pause] [--stall-us N]\n", argv[0]);
+                             "       [--cpus FEED,ENGINE,STRATEGY,LOG] [--check-book] [--no-pause] [--prefetch] [--stall-us N]\n", argv[0]);
         return 2;
     }
     const std::string path = argv[1];
@@ -363,6 +369,7 @@ int main(int argc, char** argv) {
     if (opt.pinned) std::printf("pinned: feed %d, engine %d, strategy %d, log %d\n", opt.cpus[0], opt.cpus[1], opt.cpus[2], opt.cpus[3]);
     else            std::printf("threads not pinned\n");
     if (!g_pause)   std::printf("waiting without PAUSE\n");
+    if (opt.prefetch) std::printf("reading ahead in the input\n");
 
     load::Recorder rec(w.engine_messages + w.before.tr.resting());
     bool ok = true;
@@ -400,6 +407,7 @@ int main(int argc, char** argv) {
         row("  notice", &Result::notice);
         row("  feed", &Result::feed);
         row("  engine", &Result::engine);
+        row("  engine, working", &Result::working);
         row("trade", &Result::trade);
         for (const Result& r : runs) {
             if (r.unanswered != 0) std::printf("%6s %zu trades at the end had no order after them\n", "", r.unanswered);

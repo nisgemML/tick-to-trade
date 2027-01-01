@@ -63,6 +63,9 @@ target_link_libraries(bench_latency PRIVATE engine_core)
 add_executable(bench_depth bench/bench_depth.cpp)
 target_link_libraries(bench_depth PRIVATE engine_core)
 
+add_executable(bench_deep_book bench/bench_deep_book.cpp)
+target_link_libraries(bench_deep_book PRIVATE engine_core)
+
 add_executable(bench_throughput bench/bench_throughput.cpp)
 target_link_libraries(bench_throughput PRIVATE engine_core)
 

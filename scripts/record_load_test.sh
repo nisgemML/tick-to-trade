@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Records how the pipeline behaves under real load in docs/load-test.txt.
 # Usage: scripts/record_load_test.sh <NASDAQ file.gz> [SYMBOL]   (after a Release build in build/)
-# Takes about fifteen minutes. Plug the laptop in and close other programs.
+# Takes about ten minutes. Plug the laptop in and close other programs.
 set -eu
 cd "$(dirname "$0")/.."
 FILE="${1:?usage: scripts/record_load_test.sh <file.gz> [SYMBOL]}"; SYM="${2:-AAPL}"
@@ -33,13 +33,10 @@ run() { gzip -dc "$FILE" 2>/dev/null | ./build/load_test - "$SYM" --start-ns $ST
     echo
     if [ -n "$CPUS" ]; then
         echo "== 1. Each thread on its own core"
-        run --check-book --speeds 1,10 --runs 3 --cpus "$CPUS"
+        run --check-book --speeds 1,2,5,10,20,50,100 --runs 3 --cpus "$CPUS"
         echo
-        echo "== 2. The same, waiting without PAUSE"
-        run --speeds 1,2,5,10,20,50,100 --runs 3 --cpus "$CPUS" --no-pause
-        echo
-        echo "== 3. Without PAUSE, threads not pinned"
-        run --speeds 1,10 --runs 3 --no-pause
+        echo "== 2. The same, reading ahead in the input"
+        run --speeds 1,10 --runs 3 --cpus "$CPUS" --prefetch
     else
         echo "== Fewer than four physical cores: threads not pinned"
         run --check-book --speeds 1,2,5,10,20,50,100 --runs 3

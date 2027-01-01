@@ -184,3 +184,18 @@ See:
 **Why nothing caught it earlier:** `replay_itch50` reported when a symbol exceeded the engine's order limit, but not its level limit, and the earlier AAPL runs compared books at three times of day that were all below it.  
 **Fix:** 8,192 levels per side, and `replay_itch50` now checks both limits. With enough levels, AAPL agrees on 50,953 of 50,953 executions.  
 **Test:** `itch50_replay_e2e` replays a book with too many levels and requires exit code 4. The engine's `test_order_book` builds and sweeps 5,000 levels on a side.
+
+### 26. An order at a new price read every price level in the book
+
+**Found by** the load test on real NASDAQ timing. At 100 times the speed the queue to the engine
+filled, and 1,024 messages took about 2 ms to clear: 2 us each. The engine's own benchmarks said 50 ns.
+
+**Cause:** the level search stopped only on a match, and an order at a price without a level matches
+nothing. Those benchmarks used 200 levels or fewer. AAPL had 4,953 at the end of the test window.
+
+**Wrong guess on the way:** the first suspect was the waiting loop, because a long run of PAUSE
+instructions can make a hypervisor give the CPU away. Measuring how long a waiting thread takes to
+notice a message (tens of ns, with PAUSE and without) ruled that out.
+
+**Fix, upstream in lob-engine (#25 there):** use the sort order. Add and cancel at a new price near
+the best, with 5,000 levels, went from 1,854 to 63 ns in `bench_deep_book` in a shared container.

@@ -58,6 +58,8 @@ static void test_timed_ingress() {
     CHECK(!in.poll(out) && rec.n_done == 2, "the last one is finished by an empty poll");
     CHECK(!in.poll(out) && rec.n_done == 2, "once");
     CHECK(rec.engine_done[0] >= t0 && rec.engine_done[1] >= rec.engine_done[0], "in order");
+    CHECK(rec.engine_began[0] >= t0 && rec.engine_began[0] <= rec.engine_done[0] &&
+          rec.engine_done[0] <= rec.engine_began[1] && rec.engine_began[1] <= rec.engine_done[1], "taken, then finished");
 }
 
 int main() {
