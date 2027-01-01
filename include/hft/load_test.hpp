@@ -58,6 +58,9 @@ public:
     static constexpr const char*     kName         = "timed lanes";
     static constexpr engine::OrderId kFirstQuoteId = engine::OrderId{1} << 62;   // as in StrategyPipeline
     static inline Recorder*          rec           = nullptr;
+    // How often to look again before telling the engine there is nothing. The
+    // engine then executes one PAUSE. 0 is the normal behaviour.
+    static inline int                extra_looks   = 0;
 
     [[nodiscard]] bool try_send(std::size_t sender, const engine::MarketDataMsg& m) noexcept {
         if (sender == 0) return Base::try_send(sender, m);
@@ -73,7 +76,9 @@ public:
             ++rec->n_done;
             feed_in_progress_ = false;
         }
-        if (!Base::poll(out)) return false;
+        bool found = Base::poll(out);
+        for (int i = 0; !found && i < extra_looks; ++i) found = Base::poll(out);
+        if (!found) return false;
         feed_in_progress_ = out.order_id < kFirstQuoteId;
         return true;
     }

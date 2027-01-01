@@ -249,7 +249,7 @@ wait. Starting the clock when a message is picked up would hide that, so the
 output shows both.
 
 ```bash
-scripts/record_load_test.sh ~/itch/01302020.NASDAQ_ITCH50.gz AAPL   # about ten minutes
+scripts/record_load_test.sh ~/itch/01302020.NASDAQ_ITCH50.gz AAPL   # about fifteen minutes
 ```
 
 Results: [docs/load-test.txt](docs/load-test.txt). What they leave out:

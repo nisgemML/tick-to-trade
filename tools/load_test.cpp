@@ -16,12 +16,21 @@
 // "book, from pickup" starts the clock when the feed thread reaches the message
 // instead. It is printed to show what that common shortcut hides.
 //
+// Where the time goes, for the same messages:
+//   notice  from due to pickup, only when the feed thread was idle and waiting
+//   feed    parse, translate and queue
+//   engine  queue and book
+//
+// Each row is the median over the runs, except max, which is the largest.
+//
 // What is not in it: a network card, a socket or a kernel. Messages are already
 // in memory when they are due.
 //
 // --check-book  first plays the window once with quoting off and compares the
 //               engine's book with an independent one. Meant for AAPL or MSFT,
 //               where the engine agrees with NASDAQ on every execution.
+// --no-pause    waiting loops do not execute PAUSE (the engine's, rarely). Under a
+//               hypervisor a long run of PAUSEs can hand the CPU to the host.
 // --stall-us N  stops the feed thread for N us halfway, to show that the test
 //               notices. Fails if the largest latency is below 90% of N us.
 //               (The first message due in the stall may belong to another symbol.)
@@ -48,7 +57,8 @@ using Pipe = hft::StrategyPipeline<load::TimedIngress, load::MemorySink>;
 
 static_assert(load::TimedIngress::kFirstQuoteId == Pipe::kFirstQuoteId);
 
-static void relax() { __builtin_ia32_pause(); }
+static bool g_pause = true;
+static void relax() { if (g_pause) __builtin_ia32_pause(); }
 
 // One symbol's order message -> engine messages. Used for the timed runs, so it
 // does only what a feed handler has to.
@@ -110,7 +120,7 @@ struct Options {
 };
 
 struct Result {
-    load::Percentiles book, pickup, trade;
+    load::Percentiles book, pickup, trade, notice, feed, engine;
     std::size_t unanswered = 0;
     uint64_t    late_ns    = 0;       // how late the last message was finished
     uint64_t    feed_full  = 0;       // times the feed found its queue full
@@ -137,19 +147,25 @@ static Result run(const Window& w, load::Recorder& rec, const Options& opt, doub
     auto pipe = std::make_unique<Pipe>(cfg);
     if (!pipe->start()) { std::fprintf(stderr, "pipeline start failed\n"); return res; }
 
-    std::vector<uint64_t> due(w.ours, 1), picked(w.ours, 1);
+    std::vector<uint64_t> due(w.ours, 1), picked(w.ours, 1), queued(w.ours, 1);
+    std::vector<char>     waited(w.ours, 1);          // the feed thread was idle when it was due
     std::vector<std::size_t> last(w.ours, 1);         // the last engine message each one became
     std::size_t sent = 0, snapshot = 0;
+    uint64_t    full = 0;
     bool pinned = true;
 
     std::thread feeder([&] {
         pinned = hft::pin_self(opt.cpus[0]);
         auto submit = [&](const engine::MarketDataMsg& m) {
-            while (!pipe->submit_feed(m)) relax();
+            if (!pipe->submit_feed(m)) {
+                ++full;
+                while (!pipe->submit_feed(m)) relax();
+            }
             ++sent;
         };
         for (const auto& m : feed.tr.snapshot()) submit(m);
         snapshot = sent;
+        full     = 0;   // the snapshot is sent in one go and always fills the queue
         std::this_thread::sleep_for(std::chrono::milliseconds(50));   // let the engine take it in
 
         load::Schedule plan{w.first_ts, load::now_ns() + 1'000'000, speed};
@@ -163,6 +179,7 @@ static Result run(const Window& w, load::Recorder& rec, const Options& opt, doub
             (void)parse_header(m, n, h);
             uint64_t t = load::now_ns();
             const uint64_t d = speed > 0 ? plan.due(h.timestamp_ns) : t;
+            const bool idle = t < d;
             while (t < d) { relax(); t = load::now_ns(); }
             if (opt.stall_ns != 0 && i == w.messages / 2)
                 std::this_thread::sleep_for(std::chrono::nanoseconds(opt.stall_ns));
@@ -171,6 +188,7 @@ static Result run(const Window& w, load::Recorder& rec, const Options& opt, doub
             feed.on_message(h, m, n, submit);
             if (sent == before) continue;
             due[ours] = d; picked[ours] = t; last[ours] = sent - 1;
+            queued[ours] = load::now_ns(); waited[ours] = idle;
             ++ours;
         }
     });
@@ -179,7 +197,7 @@ static Result run(const Window& w, load::Recorder& rec, const Options& opt, doub
     // The engine's last poll() finds nothing, and stamps the last message.
 
     const auto& r = pipe->result();
-    std::vector<uint64_t> book(w.ours), pickup(w.ours);
+    std::vector<uint64_t> book(w.ours), pickup(w.ours), notice, feed_work(w.ours), engine_work(w.ours);
     if (rec.n_done != sent || sent - snapshot != w.engine_messages ||
         rec.n_reports > rec.reports.size() || rec.n_sent > rec.orders_sent.size()) {
         std::fprintf(stderr, "INVALID RUN: %zu sent, %zu finished, %zu expected\n", sent - snapshot, rec.n_done, w.engine_messages);
@@ -188,6 +206,10 @@ static Result run(const Window& w, load::Recorder& rec, const Options& opt, doub
     for (std::size_t i = 0; i < w.ours; ++i) {
         book[i]   = rec.engine_done[last[i]] - due[i];
         pickup[i] = rec.engine_done[last[i]] - picked[i];
+        if (waited[i]) notice.push_back(picked[i] - due[i]);
+        feed_work[i] = queued[i] - picked[i];
+        // The engine can finish before the feed thread has read the clock.
+        engine_work[i] = rec.engine_done[last[i]] - std::min(rec.engine_done[last[i]], queued[i]);
     }
     res.late_ns = book.back();
     std::unordered_map<uint64_t, uint64_t> due_by_order;
@@ -196,7 +218,10 @@ static Result run(const Window& w, load::Recorder& rec, const Options& opt, doub
     res.book   = load::percentiles(std::move(book));
     res.pickup = load::percentiles(std::move(pickup));
     res.trade  = load::percentiles(trades);
-    res.feed_full = r.feed_rejected_full;
+    res.notice = load::percentiles(std::move(notice));
+    res.feed   = load::percentiles(std::move(feed_work));
+    res.engine = load::percentiles(std::move(engine_work));
+    res.feed_full = full;
 
     std::vector<engine::PriceLevel> lv(engine::OrderBook::kMaxLevels);
     for (const char side : {'B', 'S'}) {
@@ -235,6 +260,7 @@ int main(int argc, char** argv) {
     for (int i = 3; i < argc && !bad; ++i) {
         const std::string a = argv[i];
         if (a == "--check-book") { opt.check_book = true; continue; }
+        if (a == "--no-pause") { g_pause = false; load::TimedIngress::extra_looks = 1000; continue; }
         if (i + 1 >= argc) { bad = true; break; }
         const char* v = argv[++i];
         std::vector<double> list;
@@ -251,7 +277,7 @@ int main(int argc, char** argv) {
     }
     if (bad || seconds <= 0 || opt.runs < 1) {
         std::fprintf(stderr, "usage: %s <file|-> SYMBOL [--start-ns T] [--seconds S] [--speeds 1,2,5] [--runs N]\n"
-                             "       [--cpus FEED,ENGINE,STRATEGY,LOG] [--check-book] [--stall-us N]\n", argv[0]);
+                             "       [--cpus FEED,ENGINE,STRATEGY,LOG] [--check-book] [--no-pause] [--stall-us N]\n", argv[0]);
         return 2;
     }
     const std::string path = argv[1];
@@ -336,6 +362,7 @@ int main(int argc, char** argv) {
     std::printf("book: %zu of them change the %s book\n", w.ours, argv[2]);
     if (opt.pinned) std::printf("pinned: feed %d, engine %d, strategy %d, log %d\n", opt.cpus[0], opt.cpus[1], opt.cpus[2], opt.cpus[3]);
     else            std::printf("threads not pinned\n");
+    if (!g_pause)   std::printf("waiting without PAUSE\n");
 
     load::Recorder rec(w.engine_messages + w.before.tr.resting());
     bool ok = true;
@@ -348,25 +375,39 @@ int main(int argc, char** argv) {
         ok &= good;
     }
 
-    std::printf("\nnanoseconds from when the message was DUE\n");
+    std::printf("\nnanoseconds, median of %d runs (max: largest of them)\n", opt.runs);
     std::printf("%6s %-18s %9s %9s %9s %10s %12s\n", "speed", "", "samples", "p50", "p99", "p99.9", "max");
     for (const double speed : opt.speeds) {
+        std::vector<Result> runs;
         for (int i = 0; i < opt.runs; ++i) {
-            const Result r = run(w, rec, opt, speed, true);
-            if (!r.ok) { ok = false; continue; }
-            auto row = [&](const char* name, const load::Percentiles& p) {
-                std::printf("%5gx %-18s %9zu %9llu %9llu %10llu %12llu\n", speed, name, p.n, (unsigned long long)p.p50,
-                            (unsigned long long)p.p99, (unsigned long long)p.p999, (unsigned long long)p.max);
+            runs.push_back(run(w, rec, opt, speed, true));
+            if (!runs.back().ok) { ok = false; runs.pop_back(); }
+        }
+        if (runs.empty()) continue;
+        auto row = [&](const char* name, load::Percentiles Result::* which) {
+            auto median = [&](auto field) {
+                std::vector<uint64_t> v;
+                for (const Result& r : runs) v.push_back(uint64_t((r.*which).*field));
+                return load::percentiles(std::move(v));
             };
-            row("book", r.book);
-            row("book, from pickup", r.pickup);
-            row("trade", r.trade);
+            std::printf("%5gx %-18s %9llu %9llu %9llu %10llu %12llu\n", speed, name,
+                        (unsigned long long)median(&load::Percentiles::n).p50, (unsigned long long)median(&load::Percentiles::p50).p50,
+                        (unsigned long long)median(&load::Percentiles::p99).p50, (unsigned long long)median(&load::Percentiles::p999).p50,
+                        (unsigned long long)median(&load::Percentiles::max).max);
+        };
+        row("book", &Result::book);
+        row("book, from pickup", &Result::pickup);
+        row("  notice", &Result::notice);
+        row("  feed", &Result::feed);
+        row("  engine", &Result::engine);
+        row("trade", &Result::trade);
+        for (const Result& r : runs) {
             if (r.unanswered != 0) std::printf("%6s %zu trades at the end had no order after them\n", "", r.unanswered);
-            if (r.feed_full != 0)  std::printf("%6s the feed's queue to the engine was full\n", "");
+            if (r.feed_full != 0)  std::printf("%6s the feed found its queue to the engine full %llu times\n", "", (unsigned long long)r.feed_full);
             if (r.late_ns > 1'000'000) std::printf("%6s FELL BEHIND: the last message was finished %.1f ms late\n", "", double(r.late_ns) / 1e6);
             if (opt.stall_ns != 0 && r.book.max < opt.stall_ns / 10 * 9) { ok = false; std::printf("STALL NOT NOTICED\n"); }
-            std::fflush(stdout);
         }
+        std::fflush(stdout);
     }
     if (!ok) std::printf("\nA CHECK FAILED\n");
     return ok ? 0 : 1;

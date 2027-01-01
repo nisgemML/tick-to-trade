@@ -58,7 +58,7 @@
 - The engine stands in for both our own book and the exchange, so "trade" includes matching the trade. It is not time to an exchange and back.
 - Faster than 1x is a stress test, not a market that happened: gaps shrink, but nobody reacts to the higher speed.
 - One 60-second window of one day, just after the open.
-- Each run has a few thousand trades, so its p99.9 for trades rests on a handful of them.
+- Each run has about 450 trades, so p99 for trades rests on five of them and p99.9 is the largest one.
 - Recorded under WSL2, where Windows can take a core away at any time. That shows in p99.9 and the maximum.
 
 ## Market-making study (`mm_study`)
