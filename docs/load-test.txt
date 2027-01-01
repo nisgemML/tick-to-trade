@@ -4,131 +4,104 @@ g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0, Linux 6.18.33.2-microsoft-standard-WSL2, 8
 WSL2: not isolated
 clock: tsc
 
-== Each thread on its own core
+== 1. Each thread on its own core
 AAPL, 60.0 s of the feed from 34230.000 s after midnight
 feed: 1982340 messages for all symbols, 33039 a second on average
       busiest 1 ms: 1021 messages, busiest 10 us: 152
 book: 32387 of them change the AAPL book
-pinned: feed 0, engine 2, strategy 4, log 6
+pinned: feed 2, engine 4, strategy 6, log 0
 check: engine book against an independent one: 4953 price levels, 0 differ
 
-nanoseconds from when the message was DUE
+nanoseconds, median of 3 runs (max: largest of them)
  speed                      samples       p50       p99      p99.9          max
-    1x book                   32387     16801    146769    1297127      1876304
-    1x book, from pickup      32387      4148     53471     115513      1867152
-    1x trade                    443      3113    215456     245673       245673
-       the feed's queue to the engine was full
-    1x book                   32387     13695     98173    1126459      1157451
-    1x book, from pickup      32387      3625     44931      63672      1086211
-    1x trade                    446      2794     84138      93903        93903
-       the feed's queue to the engine was full
-    1x book                   32387     13585     92687    1165388      1184043
-    1x book, from pickup      32387      3722     46267      66371      1126468
-    1x trade                    451      2969     49196      96512        96512
-       the feed's queue to the engine was full
-    2x book                   32387     13191     89787    1817514      1851002
-    2x book, from pickup      32387      3823     52315      69983      1762644
-    2x trade                    450      2438     76900      84004        84004
-       the feed's queue to the engine was full
-    2x book                   32387     12328    103327    2088599      2114321
-    2x book, from pickup      32387      4481     51507      91189      2040239
-    2x trade                    456      2458     76788      86252        86252
-       the feed's queue to the engine was full
-    2x book                   32387     12630     90163    1770488      1805807
-    2x book, from pickup      32387      4332     51753      75051      1716509
-    2x trade                    449      2509     44992     162875       162875
-       the feed's queue to the engine was full
-    5x book                   32387     11672     96554    1272260      2523576
-    5x book, from pickup      32387      5590     60836     103992      2523566
-    5x trade                    456      2399     90122     118514       118514
-       the feed's queue to the engine was full
-    5x book                   32387     15374   1865596    4015439      5054206
-    5x book, from pickup      32387      4981    428274    3378749      3381422
-    5x trade                    442      2875    505938    4245100      4245100
-       the feed's queue to the engine was full
-    5x book                   32387     12198    138507     993794      1019966
-    5x book, from pickup      32387      4261     64544     595398       946240
-    5x trade                    454      2226     47702      50940        50940
-       the feed's queue to the engine was full
-   10x book                   32387     10589     92629    1168947      1196117
-   10x book, from pickup      32387      5982     59054     102724      1131177
-   10x trade                    465      1899     42186      46079        46079
-       the feed's queue to the engine was full
-   10x book                   32387     10910    101224     821305       851169
-   10x book, from pickup      32387      4059     64594     100598       783009
-   10x trade                    461      2060     42519     126457       126457
-       the feed's queue to the engine was full
-   10x book                   32387     10256     89808     525877       544723
-   10x book, from pickup      32387      5745     66365      90788       494946
-   10x trade                    461      2025     50453      55427        55427
-       the feed's queue to the engine was full
-   20x book                   32387     10565    260655    1256866      1285168
-   20x book, from pickup      32387      6275     55962     161811      1219483
-   20x trade                    461      1857     86708     256620       256620
-       the feed's queue to the engine was full
-   20x book                   32387     11105    107042     562498       587960
-   20x book, from pickup      32387      6590     78137     106454       528183
-   20x trade                    456      2141     43532     219748       219748
-       the feed's queue to the engine was full
-   20x book                   32387     10730    196439     691551      3376832
-   20x book, from pickup      32387      6486     66081     146856       643930
-   20x trade                    458      1762     61220     143450       143450
-       the feed's queue to the engine was full
-   50x book                   32387     11433    664588     785720       802969
-   50x book, from pickup      32387      6666    664163     783750       801230
-   50x trade                    460      2275     56247     454990       454990
-       the feed's queue to the engine was full
-   50x book                   32387     11754   1213120    1463595      1492160
-   50x book, from pickup      32387      7172   1212493    1462802      1490193
-   50x trade                    456      2208     60305     317860       317860
-       the feed's queue to the engine was full
-   50x book                   32387     11214    890450   34604674     34718407
-   50x book, from pickup      32387      7357    889188   34604648     34718381
-   50x trade                    464      2123  31800815   34666480     34666480
-       the feed's queue to the engine was full
-  100x book                   32387     11858   2032269    2404859      2437395
-  100x book, from pickup      32387      6992   1755656    1941100      1955855
-  100x trade                    459      2919     61932     203127       203127
-       the feed's queue to the engine was full
-  100x book                   32387     13162   2608524    2986966      3018629
-  100x book, from pickup      32387      8716   1981799    2126253      2135873
-  100x trade                    458      2789     81192     131703       131703
-       the feed's queue to the engine was full
-  100x book                   32387     13374   2508553    2977565      3016972
-  100x book, from pickup      32387      8350   1985218    2208804      2225424
-  100x trade                    465      3284     96250     268389       268389
-       the feed's queue to the engine was full
+    1x book                   32387     13583     97598    1060970      1428067
+    1x book, from pickup      32387      3591     45495      70151      1350833
+    1x   notice               10237        32        69       8444       299838
+    1x   feed                 32387       414      3077       6205      1349987
+    1x   engine               32387      2729     45011      68102       530657
+    1x trade                    454      2413     71234      79507        83975
+   10x book                   32387     10158     81099     660610       833020
+   10x book, from pickup      32387      5484     55816      82209       765104
+   10x   notice                9311        33        70       6433        41717
+   10x   feed                 32387       157      1785       3018       764501
+   10x   engine               32387      5234     55589      81175       115513
+   10x trade                    455      1786     59249      65407        74634
 
-== The same, threads not pinned
+== 2. The same, waiting without PAUSE
+AAPL, 60.0 s of the feed from 34230.000 s after midnight
+feed: 1982340 messages for all symbols, 33039 a second on average
+      busiest 1 ms: 1021 messages, busiest 10 us: 152
+book: 32387 of them change the AAPL book
+pinned: feed 2, engine 4, strategy 6, log 0
+waiting without PAUSE
+
+nanoseconds, median of 3 runs (max: largest of them)
+ speed                      samples       p50       p99      p99.9          max
+    1x book                   32387     12810     94212    1638908      5285065
+    1x book, from pickup      32387      3708     46083      64348      1685513
+    1x   notice               10256         9        26       6081        44991
+    1x   feed                 32387       390      3075       6388      1684451
+    1x   engine               32387      2838     45645      63590       517434
+    1x trade                    448      2507     78936     121788      1529357
+    2x book                   32387     12307     93819    1454851      1684491
+    2x book, from pickup      32387      4882     53869      75761      1599659
+    2x   notice               10135        10        26       6444        73649
+    2x   feed                 32387       350      2558       5135      1598743
+    2x   engine               32387      4315     53567      74829       159596
+    2x trade                    452      2247     73744      80280       233684
+    5x book                   32387     11814     94252    1211479      1272205
+    5x book, from pickup      32387      5269     63374      94085      1193341
+    5x   notice                9821        10        25       5924        79056
+    5x   feed                 32387       191      2057       3349      1191959
+    5x   engine               32387      4885     62921      92803       167425
+    5x trade                    453      1992     77364     141754       388429
+   10x book                   32387     11271     88999     803639      1007721
+   10x book, from pickup      32387      5536     59366      92946       930693
+   10x   notice                9344        10        28       6112        21772
+   10x   feed                 32387       165      1813       2790       930292
+   10x   engine               32387      5268     59134      91813       124893
+   10x trade                    463      1863     63817      72048        74603
+   20x book                   32387     10892     95842     437075       602690
+   20x book, from pickup      32387      6407     73712      97080       520044
+   20x   notice                8529        10        30       4803        61165
+   20x   feed                 32387       145      1608       2435       519253
+   20x   engine               32387      6191     73300      96543       155512
+   20x trade                    457      1995     55393      72882       246052
+   50x book                   32387     11979   1213390    1434744      1564274
+   50x book, from pickup      32387      7726   1204161    1430263      1533034
+   50x   notice                7041         9        28         85         9669
+   50x   feed                 32387       124      1322       2135       268999
+   50x   engine               32387      7574   1204006    1430169      1532923
+   50x trade                    461      1984     61542      70901       114783
+  100x book                   32387     12444   2737606    3216617      3282770
+  100x book, from pickup      32387      7728   2082191    2288038      2417035
+  100x   notice                5528         9        31         65        15549
+  100x   feed                 32387       124      1670       3533       260139
+  100x   engine               32387      7579   2080659    2285600      2415874
+  100x trade                    458      2838     73807     158115       177625
+       the feed found its queue to the engine full 653 times
+       the feed found its queue to the engine full 864 times
+       the feed found its queue to the engine full 887 times
+
+== 3. Without PAUSE, threads not pinned
 AAPL, 60.0 s of the feed from 34230.000 s after midnight
 feed: 1982340 messages for all symbols, 33039 a second on average
       busiest 1 ms: 1021 messages, busiest 10 us: 152
 book: 32387 of them change the AAPL book
 threads not pinned
+waiting without PAUSE
 
-nanoseconds from when the message was DUE
+nanoseconds, median of 3 runs (max: largest of them)
  speed                      samples       p50       p99      p99.9          max
-    1x book                   32387     14410    139793    2772369      2804716
-    1x book, from pickup      32387      4115     50051      88219      2721461
-    1x trade                    446      2505    130732     138564       138564
-       the feed's queue to the engine was full
-    1x book                   32387     13985    100034    1100993      1114551
-    1x book, from pickup      32387      4035     45105      66533      1067120
-    1x trade                    454      2963    103470     110328       110328
-       the feed's queue to the engine was full
-    1x book                   32387     13679     91157    1498773      5383046
-    1x book, from pickup      32387      4398     48248      78909      5383011
-    1x trade                    448      2871    102048    5382394      5382394
-       the feed's queue to the engine was full
-   10x book                   32387     10945     85330     782719       808539
-   10x book, from pickup      32387      5151     50792      79069       747996
-   10x trade                    458      2078     50415     202977       202977
-       the feed's queue to the engine was full
-   10x book                   32387     11767    108922    1271881      1304378
-   10x book, from pickup      32387      5146     63285     160900      1226539
-   10x trade                    460      2211     46281      51368        51368
-       the feed's queue to the engine was full
-   10x book                   32387     10593     87957     741249       768224
-   10x book, from pickup      32387      5631     58576      81427       701911
-   10x trade                    458      2136     41903      46280        46280
-       the feed's queue to the engine was full
+    1x book                   32387     14032    103999    1689052      1949956
+    1x book, from pickup      32387      3838     51171      86910      1866123
+    1x   notice               10254        10        36      13468       794088
+    1x   feed                 32387       422      3259      13771      1865212
+    1x   engine               32387      2882     50587      85803       976118
+    1x trade                    450      2492     68671      74861        83160
+   10x book                   32387     11622    106468    1077775      1407328
+   10x book, from pickup      32387      5011     70887      99726      1324161
+   10x   notice                9279         9        28       6493        48858
+   10x   feed                 32387       176      1884       2921      1322584
+   10x   engine               32387      4698     70509      98889       194705
+   10x trade                    463      2072     76336      83444       271560
