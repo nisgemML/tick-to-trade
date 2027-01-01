@@ -160,10 +160,15 @@ target_link_libraries(replay_itch50_strategy PRIVATE hft_iface)
 add_test(NAME itch50_strategy_smoke COMMAND replay_itch50_strategy
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/synth_day.itch SYNA)
 set_tests_properties(itch50_strategy_smoke PROPERTIES TIMEOUT 60)
+add_executable(load_test tools/load_test.cpp)
+target_link_libraries(load_test PRIVATE hft_iface)
 add_executable(mm_study tools/mm_study.cpp)
 target_link_libraries(mm_study PRIVATE hft_iface)
 add_test(NAME mm_study_smoke COMMAND mm_study
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/synth_day.itch SYNA)
+add_executable(test_load_test tests/test_load_test.cpp)
+target_link_libraries(test_load_test PRIVATE hft_iface)
+add_test(NAME load_test COMMAND test_load_test)
 add_executable(test_mm_study tests/test_mm_study.cpp)
 target_link_libraries(test_mm_study PRIVATE hft_iface)
 add_test(NAME mm_study COMMAND test_mm_study)
@@ -176,6 +181,10 @@ if(Python3_FOUND)
     add_test(NAME itch50_replay_e2e COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/e2e_itch50.py
         $<TARGET_FILE:replay_itch50> ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+    add_test(NAME load_test_e2e COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/scripts/e2e_load_test.py
+        $<TARGET_FILE:load_test> ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+    set_tests_properties(load_test_e2e PROPERTIES TIMEOUT 300)
 endif()
 
 # Not in ctest — used by CI to prove CHECK is active under Release (-DNDEBUG).

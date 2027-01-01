@@ -33,6 +33,7 @@
 #include "hft/ingress.hpp"
 #include "hft/log_sink.hpp"
 #include "hft/market_maker.hpp"
+#include "hft/pin.hpp"
 #include "hft/risk_gate.hpp"
 
 #include <algorithm>
@@ -49,7 +50,9 @@ namespace hft {
 
 struct StrategyPipelineConfig {
     engine::SymbolId  symbol       = 1;
-    int               engine_cpu   = -1;
+    int               engine_cpu   = -1;   // -1: not pinned
+    int               strategy_cpu = -1;
+    int               log_cpu      = -1;
     std::string       log_path     = "strategy_fills.log";
     engine::Price     initial_mid  = engine::to_price(100.0);
     MarketMakerConfig maker{};
@@ -113,8 +116,8 @@ public:
         }});
         engine_->set_wait_when_outbound_full(true);   // strategy_ reads until stop() ends
         engine_->start(cfg_.engine_cpu);
-        logger_   = std::thread([this] { log_loop(); });
-        strategy_ = std::thread([this] { strategy_loop(); });
+        logger_   = std::thread([this] { pin_self(cfg_.log_cpu); log_loop(); });
+        strategy_ = std::thread([this] { pin_self(cfg_.strategy_cpu); strategy_loop(); });
         started_ = true;
         while (!first_quotes_sent_.load(std::memory_order_acquire) ||
                ingress_->completed(kStrategy) < first_quotes_) {

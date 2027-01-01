@@ -51,6 +51,16 @@
 - The comparison with the strategy's own position can only fire if there is another bug, so no test triggers it.
 - The default limits are examples, not a recommendation.
 
+## Load test (`load_test`)
+
+- Software only. Messages are already in memory when they are due, so there is no network card, socket or kernel in the numbers.
+- The feed thread sees every symbol, but only one symbol reaches the engine.
+- The engine stands in for both our own book and the exchange, so "trade" includes matching the trade. It is not time to an exchange and back.
+- Faster than 1x is a stress test, not a market that happened: gaps shrink, but nobody reacts to the higher speed.
+- One 60-second window of one day, just after the open.
+- Each run has a few thousand trades, so its p99.9 for trades rests on a handful of them.
+- Recorded under WSL2, where Windows can take a core away at any time. That shows in p99.9 and the maximum.
+
 ## Market-making study (`mm_study`)
 
 - It is a replay, not a backtest: history does not react to our quotes, and a trade that fills us also fills the order it really filled. Fills are therefore too generous.

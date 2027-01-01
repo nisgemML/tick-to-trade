@@ -191,6 +191,7 @@ What that does **not** show: **every run has 0 fills**, because a replay rebuild
 | `mm_study_smoke` | The study tool runs on a synthetic ITCH file and its internal checks pass |
 | `itch50_strategy_smoke` | The market maker quoting into a replayed ITCH book: no fill lost, position limit held |
 | `strategy_pipeline` | Feed and maker on separate threads: no fill lost, position limit never exceeded, and the maker's position equals one derived independently from the engine's book. Includes an ingress that delays cancels on purpose, and a stalled log that must not stop quoting |
+| `load_test`, `load_test_e2e` | The load test itself: percentiles and latencies worked out by hand, a 50 ms stall that must show, a wrong book that must fail |
 | `risk_gate` | Every limit at its exact edge, inputs that overflow 64 bits, and about 120,000 random orders checked against a simple second version |
 | `kill_switch` | Inside the running pipeline: a manual kill, a loss limit and a fill on an unknown order each pull the quotes, and nothing of ours is sent afterwards. Also works in a silent market |
 | `feed_adapter` | ITCH A/X/E/U/D -> MarketDataMsg via the real GapBuffer: partial cancel and execution become remaining-size modifies, replace becomes cancel + new with inherited side, unknown refs are counted (BUGS_FOUND.md #16) |
@@ -235,6 +236,24 @@ lowest order number resting at that price. Details are in
 `replay_itch50_strategy` takes the same arguments and runs the market maker
 against that book from its own thread. It is not a backtest: history does not
 react to the maker's quotes, so it prints no P&L.
+
+## How does it behave when the market is busy?
+
+`load_test` plays 60 seconds of the same NASDAQ day at its original timing, just
+after the open, then at up to 100 times the speed. The feed thread gets every
+symbol's messages and the engine, market maker and log run on their own threads.
+
+Every message has a time at which it is **due**, and latency is counted from then.
+If the pipeline stalls, every message that was due meanwhile is charged for its
+wait. Starting the clock when a message is picked up would hide that, so the
+output shows both.
+
+```bash
+scripts/record_load_test.sh ~/itch/01302020.NASDAQ_ITCH50.gz AAPL   # about ten minutes
+```
+
+Results: [docs/load-test.txt](docs/load-test.txt). What they leave out:
+[LIMITATIONS.md](LIMITATIONS.md).
 
 ## Does a passive market maker keep the spread it earns?
 
@@ -286,6 +305,7 @@ tick-to-trade/
 │   ├── strategy_pipeline.hpp # feed + market maker on separate threads
 │   ├── mm_study.hpp          # a maker replayed against a real NASDAQ day
 │   ├── market_maker.hpp      # inventory-aware quoting, P&L, position limits
+│   ├── load_test.hpp         # when messages are due, and time stamps
 │   ├── risk_gate.hpp         # pre-trade limits and kill switch
 │   └── check.hpp             # NDEBUG-independent test assertions
 ├── tools/
@@ -293,7 +313,7 @@ tick-to-trade/
 │   ├── run_feed_pipeline.cpp
 │   └── run_market_maker_demo.cpp
 ├── bench/{bench_pipeline,bench_tick_to_trade}.cpp
-├── tests/                    # 19 ctest suites + 1 CI-only negative test
+├── tests/                    # 21 ctest suites + 1 CI-only negative test
 ├── docs/{design,strategy-notes,mm-study,mm-study-predictions}.md
 ├── BUGS_FOUND.md
 ├── BENCHMARK_RESULTS.md

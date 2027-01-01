@@ -5,6 +5,8 @@
 #include <thread>
 
 // Steady-state software tick-to-trade: submit at controlled pace while drain runs.
+// It starts the clock when it submits, so it does not show what waiting costs when
+// the sender itself is held up. For latency under load use tools/load_test.cpp.
 // Burst mode (argv2=burst) floods the queue to show queueing tail latency.
 
 int main(int argc, char** argv) {
